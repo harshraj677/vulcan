@@ -784,6 +784,9 @@ export const bulkAddPodUsers = async (
 
     const isLocked = pod.type !== "private";
 
+    // ✅ Phase 1: Create users and collect email tasks (NO email sending yet)
+    const emailTasks: Array<() => Promise<void>> = [];
+
     const invitedUserRecords = await Promise.all(
       newUsers.map(async (user: any) => {
         const token = jwt.sign({ email: user.email }, process.env.JWT_SECRET!, {
@@ -827,11 +830,11 @@ export const bulkAddPodUsers = async (
           );
         }
 
-        if (pod.type === "private") {
-          await sendPrivatePodRegistrationEmail(user.email, token, pod.name);
-        } else {
-          await sendPodUserInviteEmail(user.email, token, pod.name);
-        }
+        // ✅ Queue email for later (fire-and-forget after pod.save)
+        const emailFn = pod.type === "private"
+          ? () => sendPrivatePodRegistrationEmail(user.email, token, pod.name)
+          : () => sendPodUserInviteEmail(user.email, token, pod.name);
+        emailTasks.push(emailFn);
 
         pod.invitedUsers.push({
           email: user.email,
@@ -898,11 +901,12 @@ export const bulkAddPodUsers = async (
           });
         }
 
-        await sendEmail(
+        // ✅ Queue email for later (fire-and-forget after pod.save)
+        emailTasks.push(() => sendEmail(
           user.email,
           "You've been added to a new pod",
           `Hello,\n\nYou've been added to the pod "${pod.name}". Please log in to your account to continue.\n\nThank you.`
-        );
+        ));
 
         return existing;
       })
@@ -922,6 +926,24 @@ export const bulkAddPodUsers = async (
     pod.assignedLicenses = (pod.assignedLicenses || 0) + totalNewLicenses + totalExistingLicenseIncrease;
 
     await pod.save();
+
+    // ✅ Phase 2: Fire-and-forget email sending (non-blocking)
+    // Emails are sent in background - failures won't block API response
+    Promise.allSettled(emailTasks.map(fn => fn()))
+      .then(results => {
+        const failed = results.filter(r => r.status === 'rejected');
+        if (failed.length > 0) {
+          console.warn(`⚠️ ${failed.length}/${results.length} bulk emails failed to send`);
+          failed.forEach((f, i) => {
+            if (f.status === 'rejected') {
+              console.error(`  Email ${i + 1} error:`, f.reason?.message || f.reason);
+            }
+          });
+        } else {
+          console.log(`✅ All ${results.length} bulk emails sent successfully`);
+        }
+      })
+      .catch(err => console.error('❌ Unexpected error in bulk email sending:', err));
 
     const addedCount = invitedUserRecords.length;
     const updatedCount = updatedUsers.filter(Boolean).length;
