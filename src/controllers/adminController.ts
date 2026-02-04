@@ -72,6 +72,12 @@ export const loginAdmin = async (
       res.status(404).json({ message: "Admin not found" });
       return;
     }
+
+    // Look up the pod managed by this admin
+    const managedPod = await Pod.findOne({ 
+      managedBy: admin._id, 
+      isDeleted: false 
+    });
     console.log(admin);
 
     if (!password) {
@@ -158,6 +164,7 @@ export const loginAdmin = async (
         email: admin.email,
         isSuperAdmin: admin.isSuperAdmin,
         role: (admin.role as any)?.name || null,
+        podId: managedPod?._id || null,
       },
     });
   } catch (error) {
@@ -825,12 +832,19 @@ export const getCurrentAdmin = async (
       return;
     }
 
+    // Look up the pod managed by this admin
+    const managedPod = await Pod.findOne({ 
+      managedBy: admin._id, 
+      isDeleted: false 
+    });
+
     res.status(200).json({
       id: admin._id,
       name: admin.name,
       email: admin.email,
       role: admin.role,
       isSuperAdmin: admin.isSuperAdmin,
+      podId: managedPod?._id || null, // Include podId here
       rolePermissions: admin.rolePermissions,
       customPermissions: admin.customPermissions,
       extraPermissions: admin.extraPermissions,
