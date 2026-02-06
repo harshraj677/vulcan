@@ -67,6 +67,6 @@
     "@types/passport": "^1.0.17",
     "@types/passport-google-oauth20": "^2.0.17",
     "@types/validator": "^13.15.4",
-    "tsx": "^4.20.6"
+    "tsx": "^4.21.0"
   }
 }

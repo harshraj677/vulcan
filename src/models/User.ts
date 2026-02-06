@@ -31,6 +31,9 @@ export interface IUser extends Document {
   verified?: boolean;
   verificationToken?: string | null;
   profileLocked?: boolean;
+  verificationTokenExpire?: Date | null;
+  emailVerificationOTP?: string | null;
+  emailVerificationOTPExpire?: Date | null;
 
   // Methods
   matchPassword(enteredPassword: string): Promise<boolean>;
@@ -98,7 +101,10 @@ const userSchema = new Schema<IUser>(
     resetPasswordExpire: { type: Date, default: null },
     verified: { type: Boolean, default: false },
     verificationToken: { type: String, default: null },
+    verificationTokenExpire: { type: Date, default: null },
     profileLocked: { type: Boolean, default: false },
+    emailVerificationOTP: { type: String, default: null },
+    emailVerificationOTPExpire: { type: Date, default: null },
   },
   {
     timestamps: true,
@@ -169,3 +175,4 @@ userSchema.index({ verified: 1 });
 userSchema.index({ profession: 1 });
 
 export const User = mongoose.model<IUser>("User", userSchema);
+

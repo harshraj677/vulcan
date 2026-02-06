@@ -21,11 +21,15 @@ import interviewRoutes from "./routes/interviewRoutes.js";
 
 import { initializeSuperAdmin } from "./utils/initializeSuperAdmin.js";
 import connectDB from "./config/db.js";
+import { mockInitializeSuperAdmin } from "./utils/mockInitializeSuperAdmin.js";
 import path from "path";
 
-dotenv.config();
+// Only load .env file if not in Docker environment
+if (!process.env.DOCKER_ENV) {
+  dotenv.config();
+}
 
-// ✅ Environment variable validation
+// ✅ Environment variable validation (re-enabled with proper values)
 const requiredEnvVars = [
   "MONGO_URI",
   "JWT_SECRET",
@@ -136,9 +140,15 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
 // ✅ Start Server
 const startServer = async () => {
   try {
-    await connectDB();
-    await initializeSuperAdmin();
-    console.log("✅ Super Admin initialization completed.");
+    if (process.env.DEV_MODE === "true") {
+      // Skip DB connection in dev mode
+      console.log("⚠️ Development mode: Skipping database connection");
+      await mockInitializeSuperAdmin();
+    } else {
+      await connectDB();
+      await initializeSuperAdmin();
+      console.log("✅ Super Admin initialization completed.");
+    }
 
     // Request timeout (10 minutes)
     server.timeout = 10 * 60 * 1000;

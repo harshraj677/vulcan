@@ -26,9 +26,63 @@ export const protect = async (
 ) => {
   console.log("🔍 protect middleware triggered");
 
+  const token =
+    req.cookies?.accessToken || (req.headers.authorization?.split(" ")[1] as string | undefined);
+
+  // DEVELOPMENT BYPASS: Allow dev access if DEV_MODE is enabled
+  if (process.env.DEV_MODE === "true") {
+    console.log("⚠️ DEV MODE: Bypassing authentication for development");
+
+    // Check if this is a dev token for regular users
+    if (token && token.startsWith("dev-token-")) {
+      // Dev user account
+      req.account = {
+        _id: "dev-user-id",
+        name: "Development User",
+        email: "dev@user.com",
+        isSuperAdmin: false,
+        verified: true,
+        rolePermissions: [],
+        customPermissions: [],
+        extraPermissions: [],
+        allowedToCreateRoles: [],
+        canGrantExtraPermissions: false,
+        canCreateRoles: false,
+        canCreateUser: false,
+        canUpdateUser: false,
+        canDeleteUser: false,
+      };
+      req.role = "user";
+      req.isSuperAdmin = false;
+      req.user = req.account;
+      console.log("✅ Development user authenticated");
+      return next();
+    } else {
+      // Dev admin account
+      req.account = {
+        _id: "dev-admin-id",
+        name: "Development Admin",
+        email: "dev@admin.com",
+        isSuperAdmin: true,
+        verified: true,
+        rolePermissions: [],
+        customPermissions: [],
+        extraPermissions: [],
+        allowedToCreateRoles: [],
+        canGrantExtraPermissions: true,
+        canCreateRoles: true,
+        canCreateUser: true,
+        canUpdateUser: true,
+        canDeleteUser: true,
+      };
+      req.role = "super-admin";
+      req.isSuperAdmin = true;
+      console.log("✅ Development admin authenticated");
+      return next();
+    }
+  }
+
   try {
-    const token =
-      req.cookies?.accessToken || req.headers.authorization?.split(" ")[1];
 
     if (!token)
       return sendErrorResponse(res, 401, "Unauthorized access. Please log in.");
@@ -83,8 +137,7 @@ export const protect = async (
       req.account.canDeleteUser = admin.canDeleteUser || false;
 
       console.log(
-        `🔹 Authenticated as ${req.role} (${admin.role?.name || "No Role"}): ${
-          admin.email
+        `🔹 Authenticated as ${req.role} (${admin.role?.name || "No Role"}): ${admin.email
         }`
       );
       return next();

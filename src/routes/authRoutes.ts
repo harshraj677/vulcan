@@ -19,6 +19,8 @@ import {
   getUserByToken,
   handleGoogleCallback,
   setupUserPassword,
+  verifyEmailOTP,
+  resendVerificationOTP
 } from "../controllers/authController.js";
 
 import { protect } from "../middlewares/authMiddleware.js";
@@ -60,6 +62,24 @@ router.post(
   [body("email").isEmail().withMessage("Valid email is required.")],
   validateRequest,
   resendVerificationEmail
+);
+
+// ✅ New OTP Routes
+router.post(
+  "/verify-email-otp",
+  [
+    body("email").isEmail().withMessage("Valid email is required."),
+    body("otp").isLength({ min: 6, max: 6 }).withMessage("OTP must be 6 digits.")
+  ],
+  validateRequest,
+  verifyEmailOTP
+);
+
+router.post(
+  "/resend-verification-otp",
+  [body("email").isEmail().withMessage("Valid email is required.")],
+  validateRequest,
+  resendVerificationOTP
 );
 
 router.post(

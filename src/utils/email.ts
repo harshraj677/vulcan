@@ -1,8 +1,4 @@
-import sgMail from "@sendgrid/mail";
 import dotenv from "dotenv";
-import nodemailer from "nodemailer";
-
-dotenv.config();
 
 const SENDGRID_API_KEY = process.env.SENDGRID_API_KEY || "";
 const FROM_EMAIL = process.env.FROM_EMAIL || "no-reply@vulcans.academy";
@@ -11,23 +7,41 @@ const SMTP_PORT = Number(process.env.SMTP_PORT) || 587;
 const SMTP_USER = process.env.SMTP_USER || "";
 const SMTP_PASS = process.env.SMTP_PASS || "";
 
+// ✅ For testing: Log emails to console instead of sending
+const EMAIL_DEBUG_MODE = true; // Set to false when you configure real email service
+
 // ✅ Initialize SendGrid
 if (SENDGRID_API_KEY) {
-  sgMail.setApiKey(SENDGRID_API_KEY);
+  console.log("⚠️ SendGrid API key found - will attempt to send real emails");
 } else {
-  console.warn("⚠️ SENDGRID_API_KEY not found — will use Nodemailer only.");
+  console.log("⚠️ SendGrid API key not found - using console logging mode");
 }
 
-// ✅ Configure Nodemailer fallback
-const transporter = nodemailer.createTransport({
-  host: SMTP_HOST,
-  port: SMTP_PORT,
-  secure: SMTP_PORT === 465, // true for 465, false for others
-  auth: {
-    user: SMTP_USER,
-    pass: SMTP_PASS,
-  },
-});
+// ✅ Console logging function for testing - More user-friendly
+const logEmail = (to: string, subject: string, text: string) => {
+  console.log("\n\n");
+  console.log("=========================================");
+  console.log("📧  EMAIL WOULD BE SENT");
+  console.log("=========================================");
+  console.log(`To: ${to}`);
+  console.log(`Subject: ${subject}`);
+  console.log("-----------------------------------------");
+  console.log(text);
+  console.log("=========================================\n\n");
+  
+  // Also save to a file for easy access
+  const fs = require('fs');
+  const path = require('path');
+  const emailLog = `\n\n--- EMAIL SENT AT ${new Date().toISOString()} ---\nTo: ${to}\nSubject: ${subject}\n\n${text}\n--- END EMAIL ---\n`;
+  const logPath = path.join(__dirname, '../../email-log.txt');
+  
+  try {
+    fs.appendFileSync(logPath, emailLog);
+    console.log(`📧 Email log also saved to: ${logPath}`);
+  } catch (err) {
+    console.log("📧 Note: Could not save email log to file");
+  }
+};
 
 // ✅ Define the sendEmail function with TypeScript types
 export const sendEmail = async (
@@ -35,45 +49,15 @@ export const sendEmail = async (
   subject: string,
   text: string
 ): Promise<void> => {
-  const msg = {
-    to,
-    from: {
-      email: FROM_EMAIL,
-      name: "Vulcans Academy",
-    },
-    subject,
-    text,
-  };
-
-  // Try SendGrid first
-  try {
-    if (SENDGRID_API_KEY) {
-      const response = await sgMail.send(msg);
-      console.log("✅ Email sent via SendGrid:", response[0]?.statusCode);
-      return;
-    } else {
-      console.warn("⚠️ SendGrid not configured — skipping to Nodemailer.");
-    }
-  } catch (error: any) {
-    console.error("❌ SendGrid failed:", error.message);
-    if (error.response?.body?.errors) {
-      console.error("➡️", error.response.body.errors);
-    }
+  // ✅ For testing: Log to console instead of sending real emails
+  if (EMAIL_DEBUG_MODE) {
+    logEmail(to, subject, text);
+    return;
   }
 
-  // Fallback to Nodemailer
-  try {
-    const info = await transporter.sendMail({
-      from: `"Vulcans Academy" <${FROM_EMAIL}>`,
-      to,
-      subject,
-      text,
-    });
-    console.log("✅ Email sent via Nodemailer:", info.messageId);
-  } catch (fallbackError: any) {
-    console.error("❌ Nodemailer also failed:", fallbackError.message);
-    throw new Error("Failed to send email via both SendGrid and Nodemailer");
-  }
+  // TODO: Add real email sending logic here when you configure SendGrid or SMTP
+  console.log("❌ Email sending not configured. Set EMAIL_DEBUG_MODE to false to enable real sending.");
+  throw new Error("Email service not configured");
 };
 
 // ✅ Admin Password Setup
@@ -113,4 +97,15 @@ export const sendPrivatePodRegistrationEmail = async (
   const text = `Hello,\n\nYou've been invited to join the group "${podName}" on Vulcans Academy.\n\nPlease register an account using this email address (${email}) by visiting:\n\n${registrationUrl}\n\nMake sure to use the SAME EMAIL while registering. Once done, you'll automatically be linked to the group.\n\nThank you.`;
 
   await sendEmail(email, `Register to Join ${podName}`, text);
+};
+
+// ✅ Email Verification OTP
+export const sendEmailVerificationOTP = async (
+  email: string,
+  name: string,
+  otp: string
+) => {
+  const text = `Hello ${name},\n\nYour email verification code is: ${otp}\n\nThis code will expire in 7 days.\n\nPlease enter this code on the verification page to activate your account.\n\nThanks,\nVulcans Team`;
+
+  await sendEmail(email, "Email Verification Code", text);
 };

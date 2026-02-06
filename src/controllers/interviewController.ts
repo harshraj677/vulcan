@@ -81,10 +81,10 @@ export const startInterview = async (
       status: "started",
       resume: resumeText
         ? {
-            text: resumeText,
-            fileName: resumeFileName || "resume.pdf",
-            evaluation: resumeEvaluation || {},
-          }
+          text: resumeText,
+          fileName: resumeFileName || "resume.pdf",
+          evaluation: resumeEvaluation || {},
+        }
         : null,
       metadata: {
         userAgent: req.get("user-agent"),
@@ -213,17 +213,17 @@ export const completeInterview = async (
     if (!interview.completedAt) {
       interview.completedAt = new Date();
     }
-    
+
     // Update report if provided
     if (report) {
       interview.report = report;
     }
-    
+
     // Update questionsData if provided
     if (questionsData) {
       interview.questionsData = questionsData;
     }
-    
+
     // Update metadata
     interview.metadata = {
       ...interview.metadata,
@@ -233,7 +233,7 @@ export const completeInterview = async (
 
     // Save interview
     await interview.save();
-    
+
     console.log(`✅ Interview ${interviewId} completed successfully. Status: ${interview.status}, CompletedAt: ${interview.completedAt}, Has report: ${!!interview.report}`);
 
     res.status(200).json({
@@ -287,11 +287,11 @@ export const getInterviewDetails = async (
     // - Regular Admins can only view interviews from users in their managed pods
     const interviewUserId = (interview.userId as any)?._id || interview.userId;
     const requesterId = (requester._id || requester.id)?.toString();
-    
+
     // If user is viewing their own interview, allow
     if (interviewUserId && interviewUserId.toString() === requesterId) {
       // User viewing their own interview - allow
-    } 
+    }
     // If super admin, allow
     else if (requester.isSuperAdmin) {
       // Super admin can view any interview - allow
@@ -315,8 +315,8 @@ export const getInterviewDetails = async (
           .map((invitedUser) => {
             const userId = invitedUser.userId;
             if (!userId) return null;
-            return userId instanceof mongoose.Types.ObjectId 
-              ? userId 
+            return userId instanceof mongoose.Types.ObjectId
+              ? userId
               : new mongoose.Types.ObjectId(userId as string);
           })
           .filter((id): id is mongoose.Types.ObjectId => id !== null);
@@ -324,10 +324,10 @@ export const getInterviewDetails = async (
       }
 
       // Check if interview user is in admin's managed pods
-      const interviewUserIdObj = interviewUserId instanceof mongoose.Types.ObjectId 
-        ? interviewUserId 
+      const interviewUserIdObj = interviewUserId instanceof mongoose.Types.ObjectId
+        ? interviewUserId
         : new mongoose.Types.ObjectId(interviewUserId as string);
-      
+
       const hasAccess = allUserIds.some(
         (uid) => uid.toString() === interviewUserIdObj.toString()
       );
@@ -538,7 +538,7 @@ export const updateInterviewFeedback = async (
     const previousStatus = interview.status;
     if (report !== undefined && report !== null) {
       interview.report = report;
-      
+
       // ✅ Always mark interview as completed when report is saved
       // This ensures the interview status is updated even if completeInterview wasn't called
       if (interview.status !== "completed") {
@@ -552,9 +552,9 @@ export const updateInterviewFeedback = async (
       }
     }
     // If report is undefined/null, don't update (keep existing report)
-    
+
     await interview.save();
-    
+
     console.log(`✅ Interview ${interviewId} saved. Final status: ${interview.status}, Has report: ${!!interview.report}, CompletedAt: ${interview.completedAt}`);
 
     res.status(200).json({
@@ -641,8 +641,8 @@ export const getPodInterviewReports = async (
         // Handle both ObjectId and string formats
         const userId = invitedUser.userId;
         if (!userId) return null;
-        return userId instanceof mongoose.Types.ObjectId 
-          ? userId 
+        return userId instanceof mongoose.Types.ObjectId
+          ? userId
           : new mongoose.Types.ObjectId(userId as string);
       })
       .filter((id): id is mongoose.Types.ObjectId => id !== null);
@@ -805,9 +805,9 @@ export const getAllInterviewReports = async (
         return;
       }
       // Get user IDs from the pod
-        userIds = pod.invitedUsers
-          .filter((invitedUser) => invitedUser.userId && invitedUser.status === "joined")
-          .map((invitedUser) => invitedUser.userId) as mongoose.Types.ObjectId[];
+      userIds = pod.invitedUsers
+        .filter((invitedUser) => invitedUser.userId && invitedUser.status === "joined")
+        .map((invitedUser) => invitedUser.userId) as mongoose.Types.ObjectId[];
     }
 
     // Apply user filter if we have userIds
@@ -838,6 +838,52 @@ export const getAllInterviewReports = async (
       }
     }
     // If userIds is undefined (super admin case), query remains empty and fetches all interviews
+
+    // ✅ Add Search Logic (after userIds filter is determined)
+    const search = req.query.search as string | undefined;
+    if (search) {
+      // Build search query for users
+      const userSearchQuery: any = {
+        $or: [
+          { name: { $regex: search, $options: "i" } },
+          { email: { $regex: search, $options: "i" } },
+          { profession: { $regex: search, $options: "i" } },
+        ],
+      };
+
+      // If we already have a userId filter (from managed pods or podId), intersect it
+      if (query.userId && query.userId.$in) {
+        userSearchQuery._id = { $in: query.userId.$in };
+      }
+
+      // Find users matching search term
+      const matchingUsers = await User.find(userSearchQuery).select("_id");
+      const matchingUserIds = matchingUsers.map((user) => user._id);
+
+      // Update the query to only include interviews from matching users
+      if (matchingUserIds.length > 0) {
+        query.userId = { $in: matchingUserIds };
+      } else {
+        // No matching users found, return empty result
+        res.status(200).json({
+          message: "No interview reports found matching your search.",
+          interviews: [],
+          pagination: {
+            total: 0,
+            page,
+            limit,
+            pages: 0,
+          },
+          statistics: {
+            totalInterviews: 0,
+            completedInterviews: 0,
+            inProgressInterviews: 0,
+            abandonedInterviews: 0,
+          },
+        });
+        return;
+      }
+    }
 
     // Fetch interviews with user details
     const interviews = await Interview.find(query)

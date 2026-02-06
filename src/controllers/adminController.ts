@@ -61,6 +61,34 @@ export const loginAdmin = async (
   const { email, password } = req.body;
 
   try {
+    // ⚠️ DEV MODE BYPASS
+    if (process.env.DEV_MODE === "true") {
+      console.log("⚠️ DEV MODE: Mocking login for", email);
+
+      const isSuperAdmin = email === process.env.SUPER_ADMIN_EMAIL || email === "admin@vulcans.com" || email === "dev@admin.com";
+
+      const mockAdmin = {
+        id: isSuperAdmin ? "dev-super-admin" : "dev-admin",
+        name: isSuperAdmin ? "Development Super Admin" : "Development Admin",
+        email: email,
+        isSuperAdmin: isSuperAdmin,
+        role: isSuperAdmin ? "super-admin" : "admin",
+      };
+
+      const accessToken = "dev-token-" + Date.now();
+      const refreshToken = "dev-refresh-" + Date.now();
+
+      res.cookie("accessToken", accessToken, { httpOnly: true, path: "/" });
+      res.cookie("refreshToken", refreshToken, { httpOnly: true, path: "/" });
+
+      res.status(200).json({
+        message: "Login successful (Dev Mode)",
+        admin: mockAdmin,
+        token: accessToken // Send token in body for frontend convenience
+      });
+      return;
+    }
+
     console.log("🔍 Checking email:", email);
 
     const admin = await Admin.findOne({ email }).populate<{
@@ -893,11 +921,13 @@ export const getAllUsers = async (
 
     // Build query
     const query: any = {};
-    
+
     if (search) {
       query.$or = [
         { name: { $regex: search as string, $options: "i" } },
         { email: { $regex: search as string, $options: "i" } },
+        { profession: { $regex: search as string, $options: "i" } },
+        { uniqueId: { $regex: search as string, $options: "i" } },
       ];
     }
 

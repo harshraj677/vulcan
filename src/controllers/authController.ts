@@ -6,7 +6,7 @@ import { User } from "../models/User.js";
 import { Blacklist } from "../models/Blacklist.js";
 import crypto from "crypto";
 import { validateProfessionFields } from "../utils/validation.js";
-import { sendEmail } from "../utils/email.js";
+import { sendEmail, sendEmailVerificationOTP } from "../utils/email.js";
 
 const JWT_SECRET = process.env.JWT_SECRET!;
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET!;
@@ -96,7 +96,10 @@ export const registerUser = async (req: Request, res: Response) => {
       return res.status(409).json({ message: "User already exists." });
     }
 
-    const verificationToken = crypto.randomBytes(32).toString("hex");
+
+    // Generate 6-digit OTP
+    const emailVerificationOTP = Math.floor(100000 + Math.random() * 900000).toString();
+    const emailVerificationOTPExpire = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
 
     const newUser = new User({
       name,
@@ -104,22 +107,23 @@ export const registerUser = async (req: Request, res: Response) => {
       email,
       password, // pre-save hook hashes it
       verified: false,
-      verificationToken,
+      emailVerificationOTP,
+      emailVerificationOTPExpire,
     });
 
     await newUser.save();
 
-    const verificationUrl = `${BACKEND_URL}/api/auth/verify-email/${verificationToken}`;
-
-    await sendEmail(
+    await sendEmailVerificationOTP(
       newUser.email,
-      "Verify Your Email",
-      `Hi ${newUser.name},\n\nPlease verify your email by clicking the link below:\n\n${verificationUrl}\n\nThanks,\nVulcans Team`
+      newUser.name,
+      emailVerificationOTP
     );
 
     return res.status(201).json({
       message:
-        "User registered successfully. Please verify your email to activate your account.",
+        "User registered successfully. Please check your email for a 6-digit verification code.",
+      email: newUser.email,
+      requiresVerification: true
     });
   } catch (error: any) {
     console.error("Error registering user:", error.message);
@@ -129,6 +133,35 @@ export const registerUser = async (req: Request, res: Response) => {
 
 export const loginUser = async (req: AuthRequest, res: Response) => {
   const { email, password } = req.body;
+
+  // ⚠️ DEV MODE BYPASS
+  if (process.env.DEV_MODE === "true") {
+    console.log("⚠️ DEV MODE: Mocking login for user", email);
+
+    const mockUser = {
+      id: "dev-user-id",
+      name: "Development User",
+      email: email,
+      verified: true,
+      isProfileComplete: true
+    };
+
+    const accessToken = "dev-token-user-" + Date.now();
+    const refreshToken = "dev-refresh-user-" + Date.now();
+
+    const cookieOptions = getCookieOptions();
+    res.cookie("accessToken", accessToken, { ...cookieOptions, maxAge: 60 * 60 * 1000 });
+    res.cookie("refreshToken", refreshToken, { ...cookieOptions, maxAge: 7 * 24 * 60 * 60 * 1000 });
+
+    res.setHeader("x-access-token", accessToken);
+    res.setHeader("x-refresh-token", refreshToken);
+
+    return res.status(200).json({
+      message: "Login successful (Dev Mode)",
+      accessToken,
+      user: mockUser
+    });
+  }
 
   try {
     console.log("🔍 Login Attempt - Email:", email);
@@ -560,7 +593,7 @@ export const verifyEmail = async (req: AuthRequest, res: Response) => {
   try {
     const user = await User.findOne({ verificationToken: token });
 
-    if (!user) {
+    if (!user || !user.verificationTokenExpire || user.verificationTokenExpire.getTime() < Date.now()) {
       return res.status(400).json({
         message:
           "Invalid or expired token. Please request a new verification email.",
@@ -574,6 +607,7 @@ export const verifyEmail = async (req: AuthRequest, res: Response) => {
 
     user.verified = true;
     user.verificationToken = null;
+    user.verificationTokenExpire = null;
     await user.save();
 
     return res
@@ -601,8 +635,10 @@ export const resendVerificationEmail = async (
       return res.status(400).json({ message: "Email is already verified." });
     }
 
-    // ✅ Generate new token if the old one is expired
+
+    // ✅ Generate new token and expiration
     user.verificationToken = crypto.randomBytes(32).toString("hex");
+    user.verificationTokenExpire = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
     await user.save();
 
     // ✅ **Fix: Use FRONTEND_URL instead of BACKEND_URL**
@@ -611,7 +647,7 @@ export const resendVerificationEmail = async (
     await sendEmail(
       user.email,
       "Resend Verification Email",
-      `Hi ${user.name},\n\nPlease verify your email by clicking the link below:\n\n${verificationUrl}`
+      `Hi ${user.name},\n\nPlease verify your email by clicking the link below:\n\n${verificationUrl}\n\nThis link will expire in 7 days.\n\nThanks,\nVulcans Team`
     );
 
     res
@@ -934,6 +970,97 @@ export const setupUserPassword = async (req: AuthRequest, res: Response) => {
       .json({ message: "Password set successfully. You can now log in." });
   } catch (error: any) {
     console.error("❌ Error setting user password:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+// ✅ OTP Email Verification
+export const verifyEmailOTP = async (req: AuthRequest, res: Response) => {
+  const { email, otp } = req.body;
+
+  try {
+    const user = await User.findOne({ email });
+
+    if (!user) {
+      return res.status(404).json({
+        message: "User not found."
+      });
+    }
+
+    if (user.verified) {
+      return res.status(400).json({
+        message: "Email is already verified."
+      });
+    }
+
+    if (!user.emailVerificationOTP || !user.emailVerificationOTPExpire) {
+      return res.status(400).json({
+        message: "No verification code found. Please request a new one."
+      });
+    }
+
+    if (user.emailVerificationOTPExpire.getTime() < Date.now()) {
+      return res.status(400).json({
+        message: "Verification code has expired (7 days). Please request a new one."
+      });
+    }
+
+    if (user.emailVerificationOTP !== otp) {
+      return res.status(400).json({
+        message: "Invalid verification code."
+      });
+    }
+
+    // ✅ Verify the user
+    user.verified = true;
+    user.emailVerificationOTP = null;
+    user.emailVerificationOTPExpire = null;
+    await user.save();
+
+    return res.status(200).json({
+      message: "Email verified successfully. You may now log in."
+    });
+
+  } catch (error: any) {
+    console.error("Error verifying email OTP:", error.message);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+// ✅ Resend OTP Verification Code
+export const resendVerificationOTP = async (req: AuthRequest, res: Response) => {
+  const { email } = req.body;
+
+  try {
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res.status(404).json({ message: "User not found." });
+    }
+
+    if (user.verified) {
+      return res.status(400).json({ message: "Email is already verified." });
+    }
+
+    // ✅ Generate new 6-digit OTP and expiration
+    const emailVerificationOTP = Math.floor(100000 + Math.random() * 900000).toString();
+    const emailVerificationOTPExpire = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+
+    user.emailVerificationOTP = emailVerificationOTP;
+    user.emailVerificationOTPExpire = emailVerificationOTPExpire;
+    await user.save();
+
+    await sendEmailVerificationOTP(
+      user.email,
+      user.name,
+      emailVerificationOTP
+    );
+
+    res.status(200).json({
+      message: "Verification code resent successfully.",
+      email: user.email
+    });
+  } catch (error: any) {
+    console.error("Error resending verification OTP:", error.message);
     res.status(500).json({ message: "Internal server error." });
   }
 };
