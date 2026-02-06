@@ -790,7 +790,7 @@ export const bulkAddPodUsers = async (
     const invitedUserRecords = await Promise.all(
       newUsers.map(async (user: any) => {
         const token = jwt.sign({ email: user.email }, process.env.JWT_SECRET!, {
-          expiresIn: "2d",
+          expiresIn: "7d",
         });
 
         const profession: Profession =
@@ -999,7 +999,7 @@ export const addSingleUserToPod = async (
     let user = await User.findOne({ email: email.toLowerCase() });
     const profileLocked = pod.type !== "private";
     const token = jwt.sign({ email }, process.env.JWT_SECRET!, {
-      expiresIn: "2d",
+      expiresIn: "7d",
     });
     const isNewUser = !user;
 
@@ -2055,7 +2055,7 @@ export const superAdminMassUploadUsers = async (
           const token = jwt.sign(
             { email: userData.email },
             process.env.JWT_SECRET!,
-            { expiresIn: "2d" }
+            { expiresIn: "7d" }
           );
 
           const newUser = new User({

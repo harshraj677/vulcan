@@ -98,7 +98,7 @@ export const sendPodUserInviteEmail = async (
   podName: string
 ) => {
   const inviteUrl = `${process.env.FRONTEND_URL}/setup-password?token=${inviteToken}`;
-  const text = `Hello,\n\nYou've been added to the group '${podName}'. Please complete your account setup using the link below:\n\n${inviteUrl}\n\nThis link expires in 24 hours.\n\nThank you.`;
+  const text = `Hello,\n\nYou've been added to the group '${podName}'. Please complete your account setup using the link below:\n\n${inviteUrl}\n\nThis link expires in 7 days.\n\nThank you.`;
 
   await sendEmail(email, `Complete Your Account for ${podName}`, text);
 };
