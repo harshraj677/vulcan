@@ -594,7 +594,7 @@ export const getPodInterviewReports = async (
     const status = req.query.status as string | undefined;
 
     // Authorization: Only admin or super admin
-    if (requester.role !== "admin" && !requester.isSuperAdmin) {
+    if (req.role !== "admin" && req.role !== "super-admin" && !requester.isSuperAdmin) {
       res.status(403).json({
         message: "Access denied. Admin or Super Admin privileges required.",
       });
@@ -734,7 +734,7 @@ export const getAllInterviewReports = async (
     const podId = req.query.podId as string | undefined;
 
     // Authorization: Only admin or super admin
-    if (requester.role !== "admin" && !requester.isSuperAdmin) {
+    if (req.role !== "admin" && req.role !== "super-admin" && !requester.isSuperAdmin) {
       res.status(403).json({
         message: "Access denied. Admin or Super Admin privileges required.",
       });
@@ -949,7 +949,7 @@ export const deleteInterview = async (
     const { interviewId } = req.params;
 
     // Authorization: Only admin or super admin
-    if (requester.role !== "admin" && !requester.isSuperAdmin) {
+    if (req.role !== "admin" && req.role !== "super-admin" && !requester.isSuperAdmin) {
       res.status(403).json({
         message: "Access denied. Admin or Super Admin privileges required.",
       });
@@ -1031,7 +1031,7 @@ export const getPodInterviewStatistics = async (
     const requester = req.account;
 
     // Authorization: Only admin or super admin
-    if (requester.role !== "admin" && !requester.isSuperAdmin) {
+    if (req.role !== "admin" && req.role !== "super-admin" && !requester.isSuperAdmin) {
       res.status(403).json({
         message: "Access denied. Admin or Super Admin privileges required.",
       });
