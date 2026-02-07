@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import sgMail from "@sendgrid/mail";
 
 // ES module equivalent of __dirname
 const __filename = fileURLToPath(import.meta.url);
@@ -15,11 +16,13 @@ const SMTP_USER = process.env.SMTP_USER || "";
 const SMTP_PASS = process.env.SMTP_PASS || "";
 
 // ✅ For testing: Log emails to console instead of sending
-const EMAIL_DEBUG_MODE = true; // Set to false when you configure real email service
+// Set to false to enable real email sending via SendGrid
+const EMAIL_DEBUG_MODE = process.env.EMAIL_DEBUG_MODE === "true" || false;
 
 // ✅ Initialize SendGrid
 if (SENDGRID_API_KEY) {
-  console.log("⚠️ SendGrid API key found - will attempt to send real emails");
+  sgMail.setApiKey(SENDGRID_API_KEY);
+  console.log("✅ SendGrid API key configured - real emails will be sent");
 } else {
   console.log("⚠️ SendGrid API key not found - using console logging mode");
 }
@@ -28,7 +31,7 @@ if (SENDGRID_API_KEY) {
 const logEmail = (to: string, subject: string, text: string) => {
   console.log("\n\n");
   console.log("=========================================");
-  console.log("📧  EMAIL WOULD BE SENT");
+  console.log("📧  EMAIL WOULD BE SENT (DEBUG MODE)");
   console.log("=========================================");
   console.log(`To: ${to}`);
   console.log(`Subject: ${subject}`);
@@ -55,14 +58,27 @@ export const sendEmail = async (
   text: string
 ): Promise<void> => {
   // ✅ For testing: Log to console instead of sending real emails
-  if (EMAIL_DEBUG_MODE) {
+  if (EMAIL_DEBUG_MODE || !SENDGRID_API_KEY) {
     logEmail(to, subject, text);
     return;
   }
 
-  // TODO: Add real email sending logic here when you configure SendGrid or SMTP
-  console.log("❌ Email sending not configured. Set EMAIL_DEBUG_MODE to false to enable real sending.");
-  throw new Error("Email service not configured");
+  // ✅ Send real email via SendGrid
+  try {
+    const msg = {
+      to,
+      from: FROM_EMAIL,
+      subject,
+      text,
+      html: text.replace(/\n/g, "<br>"), // Simple HTML conversion
+    };
+
+    await sgMail.send(msg);
+    console.log(`✅ Email sent successfully to ${to}`);
+  } catch (error: any) {
+    console.error(`❌ Error sending email to ${to}:`, error?.response?.body || error.message);
+    throw new Error(`Failed to send email: ${error.message}`);
+  }
 };
 
 // ✅ Admin Password Setup
