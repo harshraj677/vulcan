@@ -1,4 +1,11 @@
 import dotenv from "dotenv";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+
+// ES module equivalent of __dirname
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const SENDGRID_API_KEY = process.env.SENDGRID_API_KEY || "";
 const FROM_EMAIL = process.env.FROM_EMAIL || "no-reply@vulcans.academy";
@@ -30,8 +37,6 @@ const logEmail = (to: string, subject: string, text: string) => {
   console.log("=========================================\n\n");
   
   // Also save to a file for easy access
-  const fs = require('fs');
-  const path = require('path');
   const emailLog = `\n\n--- EMAIL SENT AT ${new Date().toISOString()} ---\nTo: ${to}\nSubject: ${subject}\n\n${text}\n--- END EMAIL ---\n`;
   const logPath = path.join(__dirname, '../../email-log.txt');
   
