@@ -27,7 +27,7 @@ export const protect = async (
   console.log("🔍 protect middleware triggered");
 
   const token =
-    req.cookies?.accessToken || (req.headers.authorization?.split(" ")[1] as string | undefined);
+    (req.headers.authorization?.split(" ")[1] as string | undefined) || req.cookies?.accessToken;
 
   // DEVELOPMENT BYPASS: Allow dev access if DEV_MODE is enabled
   if (process.env.DEV_MODE === "true") {
