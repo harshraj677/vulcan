@@ -765,7 +765,14 @@ export const getAllInterviewReports = async (
       for (const pod of managedPods) {
         const podUserIds = pod.invitedUsers
           .filter((invitedUser) => invitedUser.userId && invitedUser.status === "joined")
-          .map((invitedUser) => invitedUser.userId) as mongoose.Types.ObjectId[];
+          .map((invitedUser) => {
+            const userId = invitedUser.userId;
+            if (!userId) return null;
+            return userId instanceof mongoose.Types.ObjectId
+              ? userId
+              : new mongoose.Types.ObjectId(userId as string);
+          })
+          .filter((id): id is mongoose.Types.ObjectId => id !== null);
         allUserIds.push(...podUserIds);
       }
 
