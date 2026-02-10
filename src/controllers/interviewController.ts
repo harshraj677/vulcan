@@ -857,13 +857,22 @@ export const getAllInterviewReports = async (
 
     // ✅ Add Search Logic (after userIds filter is determined)
     const search = req.query.search as string | undefined;
-    if (search) {
+    if (search && search.trim() !== "") {
+      const searchStr = search.trim();
+
+      // Case-insensitive word-start match for interview title (jobRole)
+      const escapedSearchStr = searchStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const wordStartRegex = { $regex: `\\b${escapedSearchStr}`, $options: "i" };
+
+      // Standard search for user details
+      const userSearchRegex = { $regex: searchStr, $options: "i" };
+
       // Build search query for users
       const userSearchQuery: any = {
         $or: [
-          { name: { $regex: search, $options: "i" } },
-          { email: { $regex: search, $options: "i" } },
-          { profession: { $regex: search, $options: "i" } },
+          { name: userSearchRegex },
+          { email: userSearchRegex },
+          { profession: userSearchRegex },
         ],
       };
 
@@ -876,28 +885,26 @@ export const getAllInterviewReports = async (
       const matchingUsers = await User.find(userSearchQuery).select("_id");
       const matchingUserIds = matchingUsers.map((user) => user._id);
 
-      // Update the query to only include interviews from matching users
+      // Search matches either:
+      // 1. A matching user
+      // 2. The interview jobRole (word-start match)
+      const searchFilter: any = {
+        $or: [
+          { jobRole: wordStartRegex }
+        ]
+      };
+
       if (matchingUserIds.length > 0) {
-        query.userId = { $in: matchingUserIds };
+        searchFilter.$or.push({ userId: { $in: matchingUserIds } });
+      }
+
+      // Apply searchFilter to query (respecting existing filters like podId/status)
+      if (Object.keys(query).length > 0) {
+        const existingFilters = { ...query };
+        for (const key in query) delete query[key];
+        query.$and = [existingFilters, searchFilter];
       } else {
-        // No matching users found, return empty result
-        res.status(200).json({
-          message: "No interview reports found matching your search.",
-          interviews: [],
-          pagination: {
-            total: 0,
-            page,
-            limit,
-            pages: 0,
-          },
-          statistics: {
-            totalInterviews: 0,
-            completedInterviews: 0,
-            inProgressInterviews: 0,
-            abandonedInterviews: 0,
-          },
-        });
-        return;
+        Object.assign(query, searchFilter);
       }
     }
 
