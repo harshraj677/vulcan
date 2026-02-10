@@ -52,10 +52,19 @@ export const startInterview = async (
 ): Promise<void> => {
   try {
     const requester = req.account;
+
+    // ✅ Check if requester is a standard user
+    if (req.role !== "user") {
+      res.status(403).json({
+        message: "Admins cannot start interviews. Please log in as a candidate/student."
+      });
+      return;
+    }
+
     const userId = requester._id || requester.id;
     const { jobRole, resumeText, resumeFileName, resumeEvaluation } = req.body;
 
-    // Validate user exists
+    // Validate user exists (should be redundant if protect middleware works, but good safety)
     const user = await User.findById(userId);
     if (!user) {
       res.status(404).json({ message: "User not found." });
@@ -311,7 +320,7 @@ export const getInterviewDetails = async (
       const allUserIds: mongoose.Types.ObjectId[] = [];
       for (const pod of managedPods) {
         const podUserIds = pod.invitedUsers
-          .filter((invitedUser) => invitedUser.userId && invitedUser.status === "joined")
+          .filter((invitedUser) => invitedUser.userId)
           .map((invitedUser) => {
             const userId = invitedUser.userId;
             if (!userId) return null;
@@ -636,7 +645,7 @@ export const getPodInterviewReports = async (
 
     // Get all user IDs from the pod's invitedUsers who have joined
     const userIds = pod.invitedUsers
-      .filter((invitedUser) => invitedUser.userId && invitedUser.status === "joined")
+      .filter((invitedUser) => invitedUser.userId)
       .map((invitedUser) => {
         // Handle both ObjectId and string formats
         const userId = invitedUser.userId;
@@ -764,7 +773,7 @@ export const getAllInterviewReports = async (
       const allUserIds: mongoose.Types.ObjectId[] = [];
       for (const pod of managedPods) {
         const podUserIds = pod.invitedUsers
-          .filter((invitedUser) => invitedUser.userId && invitedUser.status === "joined")
+          .filter((invitedUser) => invitedUser.userId) // ✅ Show all users in pod, not just "joined"
           .map((invitedUser) => {
             const userId = invitedUser.userId;
             if (!userId) return null;
@@ -813,7 +822,7 @@ export const getAllInterviewReports = async (
       }
       // Get user IDs from the pod
       userIds = pod.invitedUsers
-        .filter((invitedUser) => invitedUser.userId && invitedUser.status === "joined")
+        .filter((invitedUser) => invitedUser.userId)
         .map((invitedUser) => invitedUser.userId) as mongoose.Types.ObjectId[];
     }
 
@@ -996,8 +1005,7 @@ export const deleteInterview = async (
       const userInManagedPod = managedPods.some((pod) =>
         pod.invitedUsers.some(
           (invitedUser) =>
-            invitedUser.userId?.toString() === interview.userId.toString() &&
-            invitedUser.status === "joined"
+            invitedUser.userId?.toString() === interview.userId.toString()
         )
       );
 
@@ -1052,7 +1060,7 @@ export const getPodInterviewStatistics = async (
     const podStatistics = await Promise.all(
       pods.map(async (pod) => {
         const userIds = pod.invitedUsers
-          .filter((invitedUser) => invitedUser.userId && invitedUser.status === "joined")
+          .filter((invitedUser) => invitedUser.userId)
           .map((invitedUser) => invitedUser.userId);
 
         if (userIds.length === 0) {
