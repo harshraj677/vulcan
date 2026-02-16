@@ -249,6 +249,7 @@ export const loginUser = async (req: AuthRequest, res: Response) => {
         email: user.email,
         isVerified: user.verified,
         isProfileComplete: user.isProfileComplete,
+        licenses: user.licenses,
       },
     });
   } catch (error: any) {
