@@ -20,7 +20,8 @@ import {
   handleGoogleCallback,
   setupUserPassword,
   verifyEmailOTP,
-  resendVerificationOTP
+  resendVerificationOTP,
+  checkUserExists
 } from "../controllers/authController.js";
 
 import { protect } from "../middlewares/authMiddleware.js";
@@ -63,6 +64,7 @@ router.post(
   validateRequest,
   resendVerificationEmail
 );
+router.post("/check-email", checkUserExists);
 
 // ✅ New OTP Routes
 router.post(

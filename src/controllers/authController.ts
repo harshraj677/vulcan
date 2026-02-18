@@ -620,6 +620,20 @@ export const verifyEmail = async (req: AuthRequest, res: Response) => {
   }
 };
 
+export const checkUserExists = async (req: Request, res: Response) => {
+  const { email } = req.body;
+  try {
+    const user = await User.findOne({ email });
+    if (user) {
+      return res.status(200).json({ exists: true });
+    }
+    return res.status(200).json({ exists: false });
+  } catch (error: any) {
+    console.error("Error checking user existence:", error.message);
+    return res.status(500).json({ message: "Internal server error." });
+  }
+};
+
 export const resendVerificationEmail = async (
   req: AuthRequest,
   res: Response
