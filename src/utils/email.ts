@@ -1,3 +1,4 @@
+import dotenv from "dotenv";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -9,20 +10,24 @@ const __dirname = path.dirname(__filename);
 
 const SENDGRID_API_KEY = process.env.SENDGRID_API_KEY || "";
 const FROM_EMAIL = process.env.FROM_EMAIL || "no-reply@vulcans.academy";
+const SMTP_HOST = process.env.SMTP_HOST || "smtp.gmail.com";
+const SMTP_PORT = Number(process.env.SMTP_PORT) || 587;
+const SMTP_USER = process.env.SMTP_USER || "";
+const SMTP_PASS = process.env.SMTP_PASS || "";
 
 // ✅ For testing: Log emails to console instead of sending
-// Set EMAIL_DEBUG_MODE=true in .env to enable console logging (useful for local dev)
-const EMAIL_DEBUG_MODE = process.env.EMAIL_DEBUG_MODE === "true";
+// Set to false to enable real email sending via SendGrid
+const EMAIL_DEBUG_MODE = process.env.EMAIL_DEBUG_MODE === "true" || false;
 
 // ✅ Initialize SendGrid
 if (SENDGRID_API_KEY) {
   sgMail.setApiKey(SENDGRID_API_KEY);
-  console.log("✅ SendGrid configured — real emails will be sent");
+  console.log("✅ SendGrid API key configured - real emails will be sent");
 } else {
-  console.log("⚠️ SendGrid API key not found — emails will be logged to console");
+  console.log("⚠️ SendGrid API key not found - using console logging mode");
 }
 
-// ✅ Console logging function (used when EMAIL_DEBUG_MODE=true or no API key)
+// ✅ Console logging function for testing - More user-friendly
 const logEmail = (to: string, subject: string, text: string) => {
   console.log("\n\n");
   console.log("=========================================");
@@ -33,48 +38,45 @@ const logEmail = (to: string, subject: string, text: string) => {
   console.log("-----------------------------------------");
   console.log(text);
   console.log("=========================================\n\n");
-
-  // Save to file for easy access during development
+  
+  // Also save to a file for easy access
   const emailLog = `\n\n--- EMAIL SENT AT ${new Date().toISOString()} ---\nTo: ${to}\nSubject: ${subject}\n\n${text}\n--- END EMAIL ---\n`;
-  const logPath = path.join(__dirname, "../../email-log.txt");
-
+  const logPath = path.join(__dirname, '../../email-log.txt');
+  
   try {
     fs.appendFileSync(logPath, emailLog);
-    console.log(`📧 Email log saved to: ${logPath}`);
+    console.log(`📧 Email log also saved to: ${logPath}`);
   } catch (err) {
     console.log("📧 Note: Could not save email log to file");
   }
 };
 
-// ✅ Core send function
+// ✅ Define the sendEmail function with TypeScript types
 export const sendEmail = async (
   to: string,
   subject: string,
   text: string
 ): Promise<void> => {
-  // Use console logging if debug mode is on OR no API key is configured
+  // ✅ For testing: Log to console instead of sending real emails
   if (EMAIL_DEBUG_MODE || !SENDGRID_API_KEY) {
     logEmail(to, subject, text);
     return;
   }
 
-  // Send via SendGrid (works on all cloud platforms — Render, Railway, VPS, etc.)
+  // ✅ Send real email via SendGrid
   try {
     const msg = {
       to,
       from: FROM_EMAIL,
       subject,
       text,
-      html: text.replace(/\n/g, "<br>"),
+      html: text.replace(/\n/g, "<br>"), // Simple HTML conversion
     };
 
     await sgMail.send(msg);
-    console.log(`✅ Email sent to ${to}`);
+    console.log(`✅ Email sent successfully to ${to}`);
   } catch (error: any) {
-    console.error(
-      `❌ Failed to send email to ${to}:`,
-      error?.response?.body || error.message
-    );
+    console.error(`❌ Error sending email to ${to}:`, error?.response?.body || error.message);
     throw new Error(`Failed to send email: ${error.message}`);
   }
 };
@@ -85,6 +87,8 @@ export const sendPasswordSetupEmail = async (
   email: string,
   setupToken: string
 ) => {
+  // Use ADMIN_URL if set, otherwise default to localhost:3001 (admin frontend)
+  // Don't fall back to FRONTEND_URL as that's for the user frontend (port 3000)
   const adminBaseUrl = process.env.ADMIN_URL || "http://localhost:3001";
   const setupUrl = `${adminBaseUrl}/setup-password?token=${setupToken}`;
   const text = `Hello ${name},\n\nYou have been added as an admin. Please set up your password using the link below:\n\n${setupUrl}\n\nThis link expires in 24 hours.\n\nThank you.`;
