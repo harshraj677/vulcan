@@ -1,33 +1,26 @@
+import dotenv from "dotenv";
+dotenv.config({ override: true }); // ✅ MUST BE CALLED BEFORE ANY OTHER IMPORTS
 import express, {
   type Application,
   type Request,
   type Response,
   type NextFunction,
 } from "express";
-import dotenv from "dotenv";
 import cors from "cors";
 import morgan from "morgan";
-import cookieParser from "cookie-parser";
-import mongoose from "mongoose";
 import http from "http";
+import path from "path";
+import cookieParser from "cookie-parser";
 import session from "express-session";
-import passport from "./config/passport.js";
-
+import passport from "passport";
+import connectDB from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import podRoutes from "./routes/podRoutes.js";
 import transactionRoutes from "./routes/transactionRoutes.js";
 import interviewRoutes from "./routes/interviewRoutes.js";
-
 import { initializeSuperAdmin } from "./utils/initializeSuperAdmin.js";
-import connectDB from "./config/db.js";
 import { mockInitializeSuperAdmin } from "./utils/mockInitializeSuperAdmin.js";
-import path from "path";
-
-// Only load .env file if not in Docker environment
-if (!process.env.DOCKER_ENV) {
-  dotenv.config();
-}
 
 // ✅ Environment variable validation (re-enabled with proper values)
 const requiredEnvVars = [

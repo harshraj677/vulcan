@@ -328,6 +328,7 @@ export const forgotPassword = async (req: AuthRequest, res: Response) => {
     await user.save();
 
     const resetUrl = `${process.env.FRONTEND_URL}/auth/reset-password/${resetToken}`;
+    console.log("TEMPORARY: Executing sendEmail() for forgot-password flow...");
     await sendEmail(
       user.email,
       "Password Reset Request",

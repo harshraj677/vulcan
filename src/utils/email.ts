@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+dotenv.config(); // ✅ MUST BE CALLED BEFORE ACCESING process.env
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -38,11 +39,11 @@ const logEmail = (to: string, subject: string, text: string) => {
   console.log("-----------------------------------------");
   console.log(text);
   console.log("=========================================\n\n");
-  
+
   // Also save to a file for easy access
   const emailLog = `\n\n--- EMAIL SENT AT ${new Date().toISOString()} ---\nTo: ${to}\nSubject: ${subject}\n\n${text}\n--- END EMAIL ---\n`;
   const logPath = path.join(__dirname, '../../email-log.txt');
-  
+
   try {
     fs.appendFileSync(logPath, emailLog);
     console.log(`📧 Email log also saved to: ${logPath}`);
@@ -71,6 +72,11 @@ export const sendEmail = async (
       subject,
       text,
       html: text.replace(/\n/g, "<br>"), // Simple HTML conversion
+      mailSettings: {
+        sandboxMode: {
+          enable: false // ✅ ENSURE SANDBOX MODE IS DISABLED
+        }
+      }
     };
 
     await sgMail.send(msg);
