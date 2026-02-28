@@ -13,7 +13,6 @@ import path from "path";
 import cookieParser from "cookie-parser";
 import session from "express-session";
 import passport from "passport";
-import "./config/passport.js";
 import connectDB from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
