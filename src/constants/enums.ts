@@ -39,6 +39,7 @@ export const TRANSACTION_REASONS = [
   "Admin Adjustment",
   "Refund",
   "Bulk Assignment",
+  "Purchase",
 ] as const;
 
 export type TransactionReason = (typeof TRANSACTION_REASONS)[number];

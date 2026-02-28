@@ -965,9 +965,16 @@ export const setupUserPassword = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Decode and verify token
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
-    const user = await User.findOne({ email: decoded.email });
+    let user;
+
+    // First try decoding it as a JWT
+    try {
+      const decoded = jwt.verify(token, JWT_SECRET) as any;
+      user = await User.findOne({ email: decoded.email });
+    } catch (jwtError: any) {
+      // Fallback: the token might just be a raw string stored in verificationToken
+      user = await User.findOne({ verificationToken: token });
+    }
 
     if (!user || user.verified) {
       return res.status(400).json({ message: "Invalid or expired token." });

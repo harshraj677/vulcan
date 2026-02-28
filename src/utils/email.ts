@@ -136,3 +136,17 @@ export const sendEmailVerificationOTP = async (
 
   await sendEmail(email, "Email Verification Code", text);
 };
+
+// ✅ Payment Confirmation Email
+export const sendPaymentConfirmationEmail = async (
+  email: string,
+  name: string,
+  amount: number,
+  credits: number,
+  transactionId: string
+) => {
+  const text = `Hello ${name},\n\nWe have successfully received your payment of ₹${amount}.\n\n${credits} Interview Licenses have been added to your Vulcan Prep 360 account.\n\nTransaction ID: ${transactionId}\n\nYou can view your updated balance and transaction history in your dashboard.\n\nThank you for choosing Vulcans Academy.\n\nVulcans Team`;
+
+  await sendEmail(email, "Payment Confirmation - Vulcans Academy", text);
+};
+
