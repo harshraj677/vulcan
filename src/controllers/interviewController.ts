@@ -131,6 +131,8 @@ export const startInterview = async (
     // Save all changes (interview, transaction, user)
     await Promise.all([transaction.save(), user.save()]);
 
+
+
     res.status(201).json({
       message: "Interview session started successfully and license deducted.",
       interview: {
