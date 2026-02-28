@@ -25,7 +25,7 @@ const getCookieOptions = () => {
     httpOnly: true,
     secure: isProduction,
     sameSite: isProduction ? ("none" as "none" | "lax") : "lax",
-    domain: undefined,
+    domain: isProduction ? ".vulcans.co.in" : undefined,
     path: "/",
   } as any;
 };
@@ -457,7 +457,7 @@ export const refreshToken = async (req: AuthRequest, res: Response) => {
       httpOnly: true,
       secure: isProduction,
       sameSite: sameSitePolicy,
-      domain: undefined,
+      domain: isProduction ? ".vulcans.co.in" : undefined,
       path: "/", // ✅ Ensure cookies are available site-wide
     } as any;
 
