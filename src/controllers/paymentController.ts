@@ -9,11 +9,19 @@ import { TRANSACTION_REASONS } from "../constants/enums.js";
 import { Transaction } from "../models/Transaction.js";
 import { sendPaymentConfirmationEmail } from "../utils/email.js";
 
-// Initialize Razorpay
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID || "",
-  key_secret: process.env.RAZORPAY_KEY_SECRET || "",
-});
+// Lazy Razorpay initialization — only created when first needed
+let _razorpay: Razorpay | null = null;
+const getRazorpay = (): Razorpay => {
+  if (!_razorpay) {
+    const key_id = process.env.RAZORPAY_KEY_ID;
+    const key_secret = process.env.RAZORPAY_KEY_SECRET;
+    if (!key_id || !key_secret) {
+      throw new Error("Razorpay keys are not configured. Please set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.");
+    }
+    _razorpay = new Razorpay({ key_id, key_secret });
+  }
+  return _razorpay;
+};
 
 export const getCreditPricing = async (req: Request, res: Response) => {
   try {
@@ -62,7 +70,7 @@ export const initiatePayment = async (req: Request, res: Response) => {
         receipt: `rcpt_${userId.slice(-10)}_${Date.now()}`,
       };
 
-    const order = await razorpay.orders.create(options);
+    const order = await getRazorpay().orders.create(options);
 
     // Create pending payment record
     const payment = new Payment({
