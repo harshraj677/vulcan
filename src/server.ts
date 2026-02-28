@@ -89,7 +89,7 @@ app.use(
       secure: process.env.NODE_ENV === "production",
       httpOnly: true,
       sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      domain: process.env.NODE_ENV === "production" ? ".vulcans.in" : undefined,
+      domain: process.env.NODE_ENV === "production" ? ".vulcans.co.in" : undefined,
       maxAge: 24 * 60 * 60 * 1000, // 24 hours
     },
   })
