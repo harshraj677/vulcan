@@ -780,7 +780,7 @@ export const refreshTokenAdmin = async (
       httpOnly: true,
       secure: isProduction,
       sameSite: (isProduction ? "none" : "lax") as "none" | "lax",
-      domain: isProduction ? ".vulcans.in" : "localhost",
+      domain: undefined,
       path: "/",
     };
 
