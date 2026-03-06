@@ -13,6 +13,10 @@ import {
   deleteAdmin,
   getAllUsers,
   deleteUser,
+  createCoupon,
+  getAllCoupons,
+  toggleCouponStatus,
+  deleteCoupon,
 } from "../controllers/adminController.js";
 
 import {
@@ -98,6 +102,28 @@ router.post(
   requireAdmin() as RequestHandler,
   uploadExcelFile as RequestHandler,
   superAdminMassUploadUsers as RequestHandler
+);
+
+// ✅ 9. Coupon Management (Admin Only)
+router.post(
+  "/coupons",
+  requireAdmin() as RequestHandler,
+  createCoupon as RequestHandler
+);
+router.get(
+  "/coupons",
+  requireAdmin() as RequestHandler,
+  getAllCoupons as RequestHandler
+);
+router.patch(
+  "/coupons/:couponId",
+  requireAdmin() as RequestHandler,
+  toggleCouponStatus as RequestHandler
+);
+router.delete(
+  "/coupons/:couponId",
+  requireAdmin() as RequestHandler,
+  deleteCoupon as RequestHandler
 );
 
 export default router;

@@ -20,6 +20,8 @@ import podRoutes from "./routes/podRoutes.js";
 import transactionRoutes from "./routes/transactionRoutes.js";
 import interviewRoutes from "./routes/interviewRoutes.js";
 import paymentRoutes from "./routes/paymentRoutes.js";
+import cartRoutes from "./routes/cartRoutes.js";
+import orderRoutes from "./routes/orderRoutes.js";
 import { initializeSuperAdmin } from "./utils/initializeSuperAdmin.js";
 import { mockInitializeSuperAdmin } from "./utils/mockInitializeSuperAdmin.js";
 
@@ -109,6 +111,8 @@ app.use("/api/pods", podRoutes);
 app.use("/api/transactions", transactionRoutes);
 app.use("/api/interviews", interviewRoutes);
 app.use("/api/payments", paymentRoutes);
+app.use("/api/cart", cartRoutes);
+app.use("/api/orders", orderRoutes);
 
 // ✅ Health and Root routes
 app.get("/", (_req: Request, res: Response) => {

@@ -9,6 +9,7 @@ export interface IPayment extends Document {
   currency: string;
   status: "created" | "successful" | "failed";
   creditsPurchased: number;
+  couponApplied?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -27,6 +28,7 @@ const PaymentSchema: Schema = new Schema(
       default: "created",
     },
     creditsPurchased: { type: Number, required: true },
+    couponApplied: { type: String, default: null },
   },
   { timestamps: true }
 );

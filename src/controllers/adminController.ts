@@ -8,6 +8,7 @@ import { type IBlacklist, Blacklist } from "../models/Blacklist.js";
 import { Pod } from "../models/Pod.js";
 import { User } from "../models/User.js";
 import { Interview } from "../models/Interview.js";
+import { Coupon } from "../models/Coupon.js";
 import { sendPasswordSetupEmail } from "../utils/email.js";
 
 // 🧩 Types for request body
@@ -1025,5 +1026,110 @@ export const deleteUser = async (
   } catch (error) {
     console.error("❌ Error deleting user:", error);
     res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+// @desc    Create a Coupon Code
+// @route   POST /api/admin/coupons
+// @access  Private (Admin Only)
+export const createCoupon = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      code,
+      discountType,
+      discountValue,
+      minOrderValue,
+      applicableProducts,
+      usageLimit,
+      usageLimitPerUser,
+      maxProductsPerOrder,
+    } = req.body;
+    const adminId = (req as any).account?._id;
+
+    if (!code || !discountType || discountValue === undefined) {
+      res.status(400).json({ success: false, message: "Please provide all required fields." });
+      return;
+    }
+
+    const existingCoupon = await Coupon.findOne({ code: code.toUpperCase() });
+    if (existingCoupon) {
+      res.status(400).json({ success: false, message: "Coupon code already exists." });
+      return;
+    }
+
+    const coupon = new Coupon({
+      code: code.toUpperCase(),
+      discountType,
+      discountValue,
+      minOrderValue: minOrderValue || 0,
+      applicableProducts: applicableProducts || [],
+      usageLimit: usageLimit !== undefined ? usageLimit : null,
+      usageLimitPerUser: usageLimitPerUser || 1,
+      maxProductsPerOrder: maxProductsPerOrder !== undefined ? maxProductsPerOrder : null,
+      createdBy: adminId || null,
+    });
+
+    await coupon.save();
+
+    res.status(201).json({ success: true, message: "Coupon created successfully", coupon });
+  } catch (error) {
+    console.error("Error creating coupon:", error);
+    res.status(500).json({ success: false, message: "Server error" });
+  }
+};
+
+// @desc    Get All Coupons
+// @route   GET /api/admin/coupons
+// @access  Private (Admin Only)
+export const getAllCoupons = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const coupons = await Coupon.find().populate('createdBy', 'name email').sort({ createdAt: -1 });
+    res.status(200).json({ success: true, coupons });
+  } catch (error) {
+    console.error("Error fetching coupons:", error);
+    res.status(500).json({ success: false, message: "Server error" });
+  }
+};
+
+// @desc    Toggle Coupon Active Status
+// @route   PATCH /api/admin/coupons/:couponId
+// @access  Private (Admin Only)
+export const toggleCouponStatus = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { couponId } = req.params;
+
+    const coupon = await Coupon.findById(couponId);
+    if (!coupon) {
+      res.status(404).json({ success: false, message: "Coupon not found" });
+      return;
+    }
+
+    coupon.isActive = !coupon.isActive;
+    await coupon.save();
+
+    res.status(200).json({ success: true, message: "Coupon status updated", coupon });
+  } catch (error) {
+    console.error("Error updating coupon status:", error);
+    res.status(500).json({ success: false, message: "Server error" });
+  }
+};
+
+// @desc    Delete a Coupon
+// @route   DELETE /api/admin/coupons/:couponId
+// @access  Private (Admin Only)
+export const deleteCoupon = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { couponId } = req.params;
+
+    const coupon = await Coupon.findByIdAndDelete(couponId);
+    if (!coupon) {
+      res.status(404).json({ success: false, message: "Coupon not found" });
+      return;
+    }
+
+    res.status(200).json({ success: true, message: "Coupon deleted successfully" });
+  } catch (error) {
+    console.error("Error deleting coupon:", error);
+    res.status(500).json({ success: false, message: "Server error" });
   }
 };
