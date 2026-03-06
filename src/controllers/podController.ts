@@ -814,6 +814,7 @@ export const bulkAddPodUsers = async (
           verificationToken: token,
           verified: false,
           profileLocked: isLocked,
+          onboardingCompleted: false,
         });
 
         await newUser.save();
@@ -1055,6 +1056,7 @@ export const addSingleUserToPod = async (
         ...userDetails,
         verificationToken: token,
         verified: false,
+        onboardingCompleted: false,
       });
 
       await user.save();

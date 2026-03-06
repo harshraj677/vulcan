@@ -31,6 +31,7 @@ export interface IUser extends Document {
   verified?: boolean;
   verificationToken?: string | null;
   profileLocked?: boolean;
+  onboardingCompleted?: boolean;
   verificationTokenExpire?: Date | null;
   emailVerificationOTP?: string | null;
   emailVerificationOTPExpire?: Date | null;
@@ -103,6 +104,7 @@ const userSchema = new Schema<IUser>(
     verificationToken: { type: String, default: null },
     verificationTokenExpire: { type: Date, default: null },
     profileLocked: { type: Boolean, default: false },
+    onboardingCompleted: { type: Boolean, default: true },
     emailVerificationOTP: { type: String, default: null },
     emailVerificationOTPExpire: { type: Date, default: null },
   },

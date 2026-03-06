@@ -21,7 +21,8 @@ import {
   setupUserPassword,
   verifyEmailOTP,
   resendVerificationOTP,
-  checkUserExists
+  checkUserExists,
+  completeOnboarding
 } from "../controllers/authController.js";
 
 import { protect } from "../middlewares/authMiddleware.js";
@@ -183,5 +184,6 @@ router.post(
 router.post("/refresh-token", refreshToken);
 router.get("/validate-token", protect, validateToken);
 router.get("/autocomplete", getAutocompleteSuggestions);
+router.post("/complete-onboarding", protect, completeOnboarding);
 
 export default router;

@@ -250,6 +250,7 @@ export const loginUser = async (req: AuthRequest, res: Response) => {
         isVerified: user.verified,
         isProfileComplete: user.isProfileComplete,
         licenses: user.licenses,
+        onboardingCompleted: user.onboardingCompleted,
       },
     });
   } catch (error: any) {
@@ -1085,5 +1086,29 @@ export const resendVerificationOTP = async (req: AuthRequest, res: Response) => 
   } catch (error: any) {
     console.error("Error resending verification OTP:", error.message);
     res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+// ✅ Mark Onboarding as Completed
+export const completeOnboarding = async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ message: "Unauthorized. Please log in." });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ message: "User not found." });
+    }
+
+    user.onboardingCompleted = true;
+    await user.save();
+
+    console.log(`✅ Onboarding completed for user: ${user.email}`);
+    return res.status(200).json({ message: "Onboarding completed successfully." });
+  } catch (error: any) {
+    console.error("❌ Error completing onboarding:", error.message);
+    return res.status(500).json({ message: "Internal server error." });
   }
 };
