@@ -174,11 +174,11 @@ export const loginAdmin = async (
     (admin as any).refreshToken = refreshToken;
     await admin.save();
 
-    res.cookie("accessToken", accessToken, {
+    res.cookie("adminAccessToken", accessToken, {
       ...cookieOptions,
       maxAge: 60 * 60 * 1000,
     });
-    res.cookie("refreshToken", refreshToken, {
+    res.cookie("adminRefreshToken", refreshToken, {
       ...cookieOptions,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
@@ -187,6 +187,7 @@ export const loginAdmin = async (
 
     res.status(200).json({
       message: "Login successful",
+      token: accessToken, // Explicitly include the token for localStorage
       admin: {
         id: admin._id,
         name: admin.name,
@@ -717,7 +718,7 @@ export const refreshTokenAdmin = async (
   try {
     // 🧠 Retrieve refresh token from cookie, body, or headers
     const oldRefreshToken: string | undefined =
-      req.cookies?.refreshToken ||
+      req.cookies?.adminRefreshToken ||
       req.body?.refreshToken ||
       (req.headers["x-refresh-token"] as string | undefined);
 
@@ -785,12 +786,12 @@ export const refreshTokenAdmin = async (
       path: "/",
     };
 
-    res.cookie("accessToken", newAccessToken, {
+    res.cookie("adminAccessToken", newAccessToken, {
       ...cookieOptions,
       maxAge: 60 * 60 * 1000, // 1 hour
     });
 
-    res.cookie("refreshToken", newRefreshToken, {
+    res.cookie("adminRefreshToken", newRefreshToken, {
       ...cookieOptions,
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     });
@@ -799,6 +800,7 @@ export const refreshTokenAdmin = async (
 
     res.status(200).json({
       message: "Token refreshed successfully.",
+      token: newAccessToken,
       accessToken: newAccessToken,
     });
   } catch (error) {
@@ -812,7 +814,7 @@ export const logoutAdmin = async (
   res: Response
 ): Promise<void> => {
   try {
-    const { refreshToken } = req.cookies as { refreshToken?: string };
+    const { adminRefreshToken: refreshToken } = req.cookies as { adminRefreshToken?: string };
 
     // If no cookie, still respond with success (idempotent logout)
     if (!refreshToken) {
@@ -837,8 +839,8 @@ export const logoutAdmin = async (
     };
 
     // ✅ Clear both tokens using same options as login
-    res.clearCookie("accessToken", cookieOptions);
-    res.clearCookie("refreshToken", cookieOptions);
+    res.clearCookie("adminAccessToken", cookieOptions);
+    res.clearCookie("adminRefreshToken", cookieOptions);
 
     console.log("✅ Admin logged out successfully.");
 
