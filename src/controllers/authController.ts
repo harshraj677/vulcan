@@ -943,7 +943,7 @@ export const handleGoogleCallback = async (req: AuthRequest, res: Response) => {
 
     // ✅ Redirect to Frontend with Tokens as Search Parameters
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
-    const redirectUrl = `${frontendUrl}/?token=${encodeURIComponent(
+    const redirectUrl = `${frontendUrl}/?accessToken=${encodeURIComponent(
       accessToken
     )}&refreshToken=${encodeURIComponent(refreshToken)}`;
     console.log("🔄 Redirecting to:", redirectUrl);

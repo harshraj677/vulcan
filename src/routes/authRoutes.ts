@@ -1,5 +1,5 @@
 import express, { Router } from "express";
-import passport from "passport";
+import passport from "../config/passport.js";
 import rateLimit from "express-rate-limit";
 import { body, param } from "express-validator";
 
@@ -132,8 +132,18 @@ router.post(
 router.get("/user", protect, getUserByToken);
 
 // -------------------- Google OAuth Login -------------------- //
+const checkGoogleAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    console.warn("⚠️ Google OAuth is not configured. Missing client ID or secret.");
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    return res.redirect(`${frontendUrl}/login?error=GoogleAuthNotConfigured`);
+  }
+  next();
+};
+
 router.get(
   "/google",
+  checkGoogleAuth,
   passport.authenticate("google", {
     scope: ["profile", "email"],
     session: false,
@@ -142,6 +152,7 @@ router.get(
 
 router.get(
   "/google/callback",
+  checkGoogleAuth,
   passport.authenticate("google", { session: false }),
   handleGoogleCallback
 );
