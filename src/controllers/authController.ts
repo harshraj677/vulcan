@@ -722,10 +722,25 @@ export const completeProfile = async (req: AuthRequest, res: Response) => {
   const {
     profession,
     educationStatus,
+    education_status,
     schoolOrCollege,
+    school_or_college,
     organization,
     qualification,
+    dob,
   } = req.body;
+
+  const finalEducationStatus = educationStatus || education_status;
+  const finalSchoolOrCollege = schoolOrCollege || school_or_college;
+
+  console.log("Profile Update Payload:", { 
+    profession, 
+    finalEducationStatus, 
+    finalSchoolOrCollege, 
+    organization, 
+    qualification, 
+    dob 
+  });
 
   try {
     // ✅ Ensure user is authenticated
@@ -740,6 +755,32 @@ export const completeProfile = async (req: AuthRequest, res: Response) => {
     if (!user) {
       console.warn(`⚠️ User not found - ID: ${userId}`);
       return res.status(404).json({ message: "User not found." });
+    }
+
+    // ✅ Handle Date of Birth Parsing
+    if (dob) {
+      let parsedDate = new Date(dob);
+      
+      // If native parsing fails, try manual parsing for DD-MM-YYYY or DD/MM/YYYY
+      if (isNaN(parsedDate.getTime())) {
+        const dateParts = dob.split(/[-/]/);
+        if (dateParts.length === 3) {
+          // Check if first part is day (DD-MM-YYYY) or year (YYYY-MM-DD)
+          if (dateParts[0].length === 4) {
+             // YYYY-MM-DD
+             parsedDate = new Date(`${dateParts[0]}-${dateParts[1]}-${dateParts[2]}`);
+          } else {
+             // DD-MM-YYYY -> MM-DD-YYYY for JS Date constructor
+             parsedDate = new Date(`${dateParts[1]}-${dateParts[0]}-${dateParts[2]}`);
+          }
+        }
+      }
+
+      if (isNaN(parsedDate.getTime())) {
+        console.warn(`⚠️ Invalid date format received: ${dob}`);
+        return res.status(400).json({ message: "Invalid Date of Birth format. Please use YYYY-MM-DD or DD-MM-YYYY." });
+      }
+      user.dob = parsedDate;
     }
 
     // ✅ Prevent profile update for unverified users
@@ -760,8 +801,8 @@ export const completeProfile = async (req: AuthRequest, res: Response) => {
     // ✅ Validate profession-related fields
     const validationError = validateProfessionFields({
       profession,
-      educationStatus,
-      schoolOrCollege,
+      educationStatus: finalEducationStatus,
+      schoolOrCollege: finalSchoolOrCollege,
       organization,
       qualification,
     });
@@ -773,14 +814,16 @@ export const completeProfile = async (req: AuthRequest, res: Response) => {
 
     // ✅ Update user profile fields
     user.profession = profession;
-    user.educationStatus = profession === "Student" ? educationStatus : null;
-    user.schoolOrCollege = profession === "Student" ? schoolOrCollege : null;
-    user.organization = profession === "IT Profession" ? organization : null;
-    user.qualification = ["Job Seeker", "Aspirant Studying Abroad"].includes(
-      profession
-    )
-      ? qualification
-      : null;
+    
+    // Always save education details if provided, regardless of profession
+    // This allows Job Seekers to keep their background info
+    if (finalEducationStatus) user.educationStatus = finalEducationStatus;
+    if (finalSchoolOrCollege) user.schoolOrCollege = finalSchoolOrCollege;
+    if (organization) user.organization = organization;
+    if (qualification) user.qualification = qualification;
+
+    // Optional: Only clear fields that are definitely not applicable if you want strictness
+    // But for now, let's keep it flexible to avoid losing user data.
 
     // ✅ Save changes
     await user.save();
@@ -800,8 +843,8 @@ export const completeProfile = async (req: AuthRequest, res: Response) => {
       },
     });
   } catch (error: any) {
-    console.error("❌ Error updating profile:", error.message);
-    res.status(500).json({ message: "Internal server error." });
+    console.error("❌ Error updating profile:", error);
+    res.status(500).json({ message: error.message || "Internal server error." });
   }
 };
 
