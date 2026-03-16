@@ -12,7 +12,17 @@ export interface IInterview extends Document {
     improvements?: string[];
     tips?: string[];
     overallFeedback?: string;
-    metrics?: Record<string, unknown>;
+    metrics?: {
+      avgConfidence?: number;
+      avgBodyLanguage?: number;
+      avgKnowledge?: number;
+      avgSkillRelevance?: number;
+      avgFluency?: number;
+      totalQuestions?: number;
+      handsDetectedPercent?: number;
+      faceVisibilityPercent?: number;
+      [key: string]: any;
+    };
   } | null;
   questionsData?: Array<{
     question: string;

@@ -17,7 +17,7 @@ export interface IPayment extends Document {
 const PaymentSchema: Schema = new Schema(
   {
     user: { type: Schema.Types.ObjectId, ref: "User", required: true },
-    razorpayOrderId: { type: String, required: true },
+    razorpayOrderId: { type: String, required: true, unique: true, index: true },
     razorpayPaymentId: { type: String },
     razorpaySignature: { type: String },
     amount: { type: Number, required: true },

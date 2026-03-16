@@ -216,7 +216,29 @@ export const verifyPayment = async (req: Request, res: Response) => {
       return res.status(404).json({ success: false, message: "Payment record not found" });
     }
 
-    // Verify signature
+    // ── Idempotency Guard ──────────────────────────────────────────────
+    // If this payment was already verified successfully, return the
+    // existing result instead of adding credits again.
+    if (payment.status === "successful") {
+      console.log(`[verifyPayment] Payment ${razorpay_order_id} already verified. Returning cached success.`);
+      const user = await User.findById(userId);
+      return res.status(200).json({
+        success: true,
+        message: "Payment already verified",
+        data: {
+          newBalance: user?.licenses || 0,
+          creditsAdded: payment.creditsPurchased,
+        },
+      });
+    }
+
+    // If it was previously marked as failed, don't allow re-verification
+    if (payment.status === "failed") {
+      console.log(`[verifyPayment] Payment ${razorpay_order_id} was already marked as failed.`);
+      return res.status(400).json({ success: false, message: "This payment was already marked as failed." });
+    }
+
+    // ── Signature Verification ─────────────────────────────────────────
     const text = `${razorpay_order_id}|${razorpay_payment_id}`;
     const generated_signature = crypto
       .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET || "")
@@ -224,30 +246,61 @@ export const verifyPayment = async (req: Request, res: Response) => {
       .digest("hex");
 
     if (generated_signature !== razorpay_signature) {
+      console.error(`[verifyPayment] Signature mismatch for order ${razorpay_order_id}.`);
+      console.error(`  Expected: ${generated_signature}`);
+      console.error(`  Received: ${razorpay_signature}`);
       payment.status = "failed";
       await payment.save();
       return res.status(400).json({ success: false, message: "Payment verification failed" });
     }
 
-    // Payment successful
-    payment.status = "successful";
-    payment.razorpayPaymentId = razorpay_payment_id;
-    payment.razorpaySignature = razorpay_signature;
-    await payment.save();
+    // ── Atomic status update ───────────────────────────────────────────
+    // Use findOneAndUpdate with a status condition so that only one
+    // concurrent request can transition the payment from "created" →
+    // "successful". If another request already changed the status,
+    // updatedPayment will be null.
+    const updatedPayment = await Payment.findOneAndUpdate(
+      { _id: payment._id, status: "created" },
+      {
+        $set: {
+          status: "successful",
+          razorpayPaymentId: razorpay_payment_id,
+          razorpaySignature: razorpay_signature,
+        },
+      },
+      { new: true }
+    );
 
-    // Update user credits
-    const user = await User.findById(userId);
+    if (!updatedPayment) {
+      // Another request already processed this payment
+      console.log(`[verifyPayment] Race condition caught for order ${razorpay_order_id}. Payment already processed.`);
+      const user = await User.findById(userId);
+      return res.status(200).json({
+        success: true,
+        message: "Payment already verified",
+        data: {
+          newBalance: user?.licenses || 0,
+          creditsAdded: payment.creditsPurchased,
+        },
+      });
+    }
+
+    // ── Atomic credit increment ────────────────────────────────────────
+    // Use $inc to atomically add credits, preventing read-modify-write
+    // race conditions.
+    const user = await User.findByIdAndUpdate(
+      userId,
+      { $inc: { licenses: updatedPayment.creditsPurchased } },
+      { new: true }
+    );
+
     if (!user) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
-    const currentLicenses = user.licenses || 0;
-    user.licenses = currentLicenses + payment.creditsPurchased;
-    await user.save();
-
     // Increment coupon usage on successful payment
-    if (payment.couponApplied) {
-      const coupon = await Coupon.findOne({ code: payment.couponApplied });
+    if (updatedPayment.couponApplied) {
+      const coupon = await Coupon.findOne({ code: updatedPayment.couponApplied });
       if (coupon) {
         coupon.usageCount = (coupon.usageCount || 0) + 1;
         const existingUser = coupon.usedBy.find((u: any) => u.user.toString() === userId.toString());
@@ -263,10 +316,10 @@ export const verifyPayment = async (req: Request, res: Response) => {
     // Create Transaction history
     const transaction = new Transaction({
       user: userId,
-      amount: payment.amount,
+      amount: updatedPayment.amount,
       type: "CREDIT",
       reason: "Purchase",
-      referenceId: payment._id,
+      referenceId: updatedPayment._id,
       balanceAfter: user.licenses,
     });
     await transaction.save();
@@ -277,22 +330,23 @@ export const verifyPayment = async (req: Request, res: Response) => {
         await sendPaymentConfirmationEmail(
           user.email,
           user.name || "User",
-          payment.amount,
-          payment.creditsPurchased,
+          updatedPayment.amount,
+          updatedPayment.creditsPurchased,
           (transaction as any)._id.toString()
         );
       }
     } catch (emailError) {
       console.error("Failed to send payment confirmation email:", emailError);
-      // We don't want to fail the checkout if just the email errors out
     }
+
+    console.log(`[verifyPayment] Successfully verified payment ${razorpay_order_id}. Added ${updatedPayment.creditsPurchased} credits. New balance: ${user.licenses}`);
 
     res.status(200).json({
       success: true,
       message: "Payment verified successfully",
       data: {
         newBalance: user.licenses,
-        creditsAdded: payment.creditsPurchased
+        creditsAdded: updatedPayment.creditsPurchased
       }
     });
   } catch (error) {
