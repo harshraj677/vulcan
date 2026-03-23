@@ -93,6 +93,12 @@ export const registerUser = async (req: Request, res: Response) => {
 
     const existingUser = await User.findOne({ email });
     if (existingUser) {
+      if (!existingUser.password && !existingUser.googleId) {
+        return res.status(400).json({
+          message:
+            "You have already been registered by the admin. Please check your email to set up your account.",
+        });
+      }
       return res.status(409).json({ message: "User already exists." });
     }
 
@@ -538,50 +544,27 @@ export const refreshToken = async (req: AuthRequest, res: Response) => {
 
 export const validateToken = async (req: AuthRequest, res: Response) => {
   try {
-    const token =
-      req.headers.authorization?.split(" ")[1] || req.cookies?.accessToken;
-    console.log("🔍 Validating Token:", maskToken(token));
-
-    if (!token) {
-      console.warn("⚠️ Token is missing.");
-      return res.status(400).json({ message: "Token is required." });
+    // If we've reached here, the protect middleware has already validated the token
+    // or we are in DEV_MODE.
+    if (process.env.DEV_MODE === "true") {
+      return res.status(200).json({
+        message: "Token is valid (Dev Mode).",
+        user: {
+          id: "dev-user-id",
+          isVerified: true,
+        },
+      });
     }
 
-    let decoded;
-    try {
-      decoded = jwt.verify(token, JWT_SECRET) as any;
-    } catch (error: any) {
-      console.error("❌ Invalid token:", error.message);
-      if (error.name === "JsonWebTokenError") {
-        return res.status(401).json({ message: "Invalid token." });
-      }
-      if (error.name === "TokenExpiredError") {
-        return res.status(401).json({ message: "Token has expired." });
-      }
-      return res.status(500).json({ message: "Internal server error." });
+    if (!req.user) {
+      return res.status(401).json({ message: "Invalid or missing token." });
     }
-
-    // ✅ Check if the token is blacklisted
-    const isBlacklisted = await Blacklist.findOne({ token });
-    if (isBlacklisted) {
-      console.warn("⚠️ Token is blacklisted.");
-      const cookieOptions = getCookieOptions();
-      res.clearCookie("accessToken", cookieOptions);
-      res.clearCookie("refreshToken", cookieOptions);
-      console.log("✅ Blacklisted token cookies cleared.");
-      return res.status(401).json({ message: "Token has been invalidated." });
-    }
-
-    console.log("✅ Token is valid.");
-
-    // ✅ Set Token in Response Header
-    res.setHeader("x-access-token", token);
 
     return res.status(200).json({
       message: "Token is valid.",
       user: {
-        id: decoded.id,
-        isVerified: decoded.isVerified,
+        id: req.user._id || req.user.id,
+        isVerified: req.user.verified || req.user.isVerified,
       },
     });
   } catch (error: any) {
@@ -743,6 +726,24 @@ export const completeProfile = async (req: AuthRequest, res: Response) => {
   });
 
   try {
+    // DEV MODE BYPASS
+    if (process.env.DEV_MODE === "true") {
+      console.log("⚠️ DEV MODE: Bypassing profile completion database update");
+      return res.status(200).json({
+        message: "Profile updated successfully (Dev Mode).",
+        user: {
+          id: "dev-user-id",
+          name: "Development User",
+          email: "dev@user.com",
+          profession,
+          educationStatus: finalEducationStatus,
+          schoolOrCollege: finalSchoolOrCollege,
+          organization,
+          qualification,
+        },
+      });
+    }
+
     // ✅ Ensure user is authenticated
     const userId = req.user?.id;
     if (!userId) {
@@ -850,75 +851,36 @@ export const completeProfile = async (req: AuthRequest, res: Response) => {
 
 export const getUserByToken = async (req: AuthRequest, res: Response) => {
   try {
-    // ✅ Extract token from Authorization header or cookies
-    const token =
-      req.headers.authorization?.split(" ")[1] || req.cookies?.accessToken;
-    console.log("🔍 Validating Token:", maskToken(token));
-
-    if (!token) {
-      console.warn("⚠️ No token provided.");
-      return res.status(400).json({ message: "Token is required." });
+    // DEV MODE BYPASS
+    if (process.env.DEV_MODE === "true") {
+      console.log("⚠️ DEV MODE: Returning mock user by token");
+      return res.status(200).json({
+        message: "User fetched successfully (Dev Mode).",
+        user: {
+          id: "dev-user-id",
+          name: "Development User",
+          email: "dev@user.com",
+          verified: true,
+          isProfileComplete: true,
+          licenses: 10,
+          onboardingCompleted: true
+        },
+      });
     }
 
-    // ✅ Verify the token
-    let decoded;
-    try {
-      decoded = jwt.verify(token, JWT_SECRET) as any;
-    } catch (error: any) {
-      console.error("❌ Token Verification Failed:", error.message);
-      if (error.name === "JsonWebTokenError") {
-        return res.status(401).json({ message: "Invalid token." });
-      }
-      if (error.name === "TokenExpiredError") {
-        return res.status(401).json({ message: "Token has expired." });
-      }
-      return res.status(500).json({ message: "Internal server error." });
-    }
-
-    console.log("✅ Token Decoded:", {
-      id: decoded.id,
-      isVerified: decoded.isVerified,
-    });
-
-    // ✅ Check if the token is blacklisted
-    const isBlacklisted = await Blacklist.findOne({ token });
-    if (isBlacklisted) {
-      console.warn("⚠️ Token is blacklisted.");
-      const cookieOptions = getCookieOptions();
-      res.clearCookie("accessToken", cookieOptions);
-      res.clearCookie("refreshToken", cookieOptions);
-      console.log("✅ Cleared Blacklisted Token Cookies.");
-      return res.status(401).json({ message: "Token has been invalidated." });
-    }
-
-    // ✅ Fetch the user from the database
-    const user = await User.findById(decoded.id).select(
-      "-password -verificationToken"
-    );
-    if (!user) {
-      console.warn("❌ User not found for ID:", decoded.id);
+    if (!req.user) {
+      console.warn("❌ User not found in request context.");
       return res.status(404).json({ message: "User not found." });
     }
 
-    console.log("✅ User Retrieved Successfully:", user.email);
-
-    // ✅ Set the token in the response header (for frontend use)
-    res.setHeader("x-access-token", token);
+    console.log("✅ User Retrieved Successfully:", req.user.email);
 
     return res.status(200).json({
       message: "User fetched successfully.",
-      user,
+      user: req.user,
     });
   } catch (error: any) {
     console.error("❌ Error fetching user by token:", error.message);
-
-    if (error.name === "JsonWebTokenError") {
-      return res.status(401).json({ message: "Invalid token." });
-    }
-    if (error.name === "TokenExpiredError") {
-      return res.status(401).json({ message: "Token has expired." });
-    }
-
     return res.status(500).json({ message: "Internal server error." });
   }
 };
