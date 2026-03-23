@@ -386,7 +386,15 @@ export const resetPassword = async (req: AuthRequest, res: Response) => {
     user.resetPasswordToken = null;
     user.resetPasswordExpire = null;
 
-    await user.save(); // Pre-save hook in `User.js` will hash before storing
+    // ✅ If it was a bulk-added/invited user or unverified user, mark as verified
+    // Since they accessed the reset link via email, they are effectively verified.
+    user.verified = true;
+    user.verificationToken = null;
+    user.verificationTokenExpire = null;
+    user.emailVerificationOTP = null;
+    user.emailVerificationOTPExpire = null;
+
+    await user.save(); // Pre-save hook in `User.ts` will hash before storing
 
     console.log("Password reset successfully for user:", user.email);
     res.status(200).json({ message: "Password reset successfully" });
