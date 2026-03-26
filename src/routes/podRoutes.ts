@@ -15,6 +15,7 @@ import {
   //   resendPodInvites,
   //   getInviteStatusByPod,
   removePodUser,
+  permanentlyDeletePodUser,
   addSingleUserToPod,
   //   transferPodAdmin,
   softDeletePod,
@@ -117,11 +118,18 @@ router.post(
   addSingleUserToPod as RequestHandler
 );
 
-// ✅ Remove User
+// ✅ Remove User from Pod (keeps user in DB)
 router.delete(
   "/:podId/users/:userId",
   requirePermission("Groups", "edit") as RequestHandler,
   removePodUser as RequestHandler
+);
+
+// ✅ Permanently Delete User from Database
+router.delete(
+  "/:podId/users/:userId/permanent",
+  requirePermission("Groups", "delete") as RequestHandler,
+  permanentlyDeletePodUser as RequestHandler
 );
 
 // // ✅ Invite Status & Resend
