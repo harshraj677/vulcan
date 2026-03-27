@@ -12,6 +12,7 @@ import { Pod, type IPod } from "../models/Pod.js";
 import { User } from "../models/User.js";
 import { Admin } from "../models/Admin.js";
 import { Role } from "../models/Role.js";
+import { PodCreditRetention } from "../models/PodCreditRetention.js";
 import {
   sendPasswordSetupEmail,
   sendEmail,
@@ -784,6 +785,68 @@ export const bulkAddPodUsers = async (
 
     const isLocked = pod.type !== "private";
 
+    // ✅ Get all retained credits for any users in this bulk request
+    const allEmailsInBatch = [
+      ...newUsers.map((u: any) => u.email.toLowerCase()),
+      ...existingUsers.map((u: any) => u.email.toLowerCase()),
+    ];
+    
+    const retentionRecords = await PodCreditRetention.find({
+      email: { $in: allEmailsInBatch },
+      podId: pod._id
+    });
+    
+    // Create a map of email -> retained credits for quick lookup
+    const retentionMap = new Map();
+    retentionRecords.forEach(record => {
+      retentionMap.set(record.email.toLowerCase(), record.credits);
+    });
+
+    // We'll track the total license increase for the pod here
+    let totalAssignedLicenseIncrease = 0;
+
+    // ✅ License validation for bulk upload (regular admins only)
+    if (!admin.isSuperAdmin) {
+      const podTotal = pod.totalLicenses || 0;
+      const podAssigned = pod.assignedLicenses || 0;
+      const podAvailable = Math.max(0, podTotal - podAssigned);
+
+      // Calculate total licenses needed for new users (including restored)
+      const newUsersLicensesNeeded = newUsers.reduce((sum: number, user: any) => {
+        const retained = retentionMap.get(user.email.toLowerCase()) || 0;
+        return sum + (user.licenses || 0) + retained;
+      }, 0);
+
+      // Calculate additional licenses needed for existing users
+      const existingUsersLicensesNeeded = await Promise.all(
+        existingUsers.map(async (user: any) => {
+          const existing = await User.findOne({ email: user.email });
+          if (!existing) return 0;
+          const previousLicenses = existing.licenses || 0;
+          const retained = retentionMap.get(user.email.toLowerCase()) || 0;
+          const newTotalRequested = (user.licenses || 0) + retained;
+          return Math.max(0, newTotalRequested - previousLicenses);
+        })
+      );
+      const totalExistingLicensesNeeded = existingUsersLicensesNeeded.reduce((sum, val) => sum + val, 0);
+
+      const totalLicensesNeeded = newUsersLicensesNeeded + totalExistingLicensesNeeded;
+
+      if (totalLicensesNeeded > podAvailable) {
+        res.status(400).json({
+          message: `Insufficient licenses in pod. Available: ${podAvailable}, Needed: ${totalLicensesNeeded} (includes ${retentionRecords.length} restored user balances). Please reduce license assignments or contact super admin to add more licenses.`,
+          pod: {
+            name: pod.name,
+            totalLicenses: podTotal,
+            assignedLicenses: podAssigned,
+            availableLicenses: podAvailable,
+          },
+          required: totalLicensesNeeded,
+        });
+        return;
+      }
+    }
+
     // ✅ Phase 1: Create users and collect email tasks (NO email sending yet)
     const emailTasks: Array<() => Promise<void>> = [];
 
@@ -796,6 +859,9 @@ export const bulkAddPodUsers = async (
         const profession: Profession =
           pod.type === "institution" ? "Student" : "IT Profession";
 
+        const retainedCredits = retentionMap.get(user.email.toLowerCase()) || 0;
+        const finalLicenses = (user.licenses || 0) + retainedCredits;
+
         const newUser = new User({
           email: user.email,
           name: pod.type === "private" ? "Pending Registration" : user.name,
@@ -804,7 +870,7 @@ export const bulkAddPodUsers = async (
           dob:
             pod.type !== "private" && user.dob ? new Date(user.dob) : undefined,
           uniqueId: user.uniqueId || null,
-          licenses: user.licenses || 0,
+          licenses: finalLicenses,
           profession,
           schoolOrCollege:
             pod.type === "institution" ? pod.institutionName : undefined,
@@ -819,15 +885,20 @@ export const bulkAddPodUsers = async (
 
         await newUser.save();
 
+        // 📈 Track pod license increase
+        totalAssignedLicenseIncrease += finalLicenses;
+
         // Record license assignment transaction for new user
-        if (user.licenses && user.licenses > 0) {
+        if (finalLicenses > 0) {
           await recordLicenseAssignment(
             newUser._id as mongoose.Types.ObjectId,
-            user.licenses,
+            finalLicenses,
             pod._id as mongoose.Types.ObjectId,
             admin._id as mongoose.Types.ObjectId,
             "Bulk Assignment",
-            `Licenses assigned during bulk pod user creation for pod "${pod.name}"`
+            `Licenses assigned during bulk pod user creation for pod "${pod.name}"${
+              retainedCredits > 0 ? ` (Restored ${retainedCredits} previous credits)` : ""
+            }`
           );
         }
 
@@ -853,6 +924,8 @@ export const bulkAddPodUsers = async (
         if (!existing) return null;
 
         const previousLicenses = existing.licenses || 0;
+        const retainedCredits = retentionMap.get(user.email.toLowerCase()) || 0;
+        const finalLicenses = (user.licenses || 0) + retainedCredits;
 
         if (pod.type !== "private") {
           const profession: Profession =
@@ -872,22 +945,28 @@ export const bulkAddPodUsers = async (
           existing.uniqueId = user.uniqueId;
         }
 
-        if (user.licenses) {
-          existing.licenses = user.licenses;
-        }
+        // Apply restoration and merge
+        existing.licenses = finalLicenses;
 
         await existing.save();
 
-        // Record license assignment transaction if licenses changed
-        if (user.licenses && user.licenses > previousLicenses) {
-          const licensesDifference = user.licenses - previousLicenses;
+        // 📈 Track pod license increase
+        if (finalLicenses > previousLicenses) {
+            totalAssignedLicenseIncrease += (finalLicenses - previousLicenses);
+        }
+
+        // Record license assignment transaction if licenses increased
+        if (finalLicenses > previousLicenses) {
+          const licensesDifference = finalLicenses - previousLicenses;
           await recordLicenseAssignment(
             existing._id as mongoose.Types.ObjectId,
             licensesDifference,
             pod._id as mongoose.Types.ObjectId,
             admin._id as mongoose.Types.ObjectId,
             "Bulk Assignment",
-            `Licenses assigned during bulk pod user update for pod "${pod.name}"`
+            `Licenses assigned during bulk pod user update for pod "${pod.name}"${
+              retainedCredits > 0 ? ` (Restored ${retainedCredits} previous credits)` : ""
+            }`
           );
         }
 
@@ -915,16 +994,12 @@ export const bulkAddPodUsers = async (
 
 
     // ✅ Update pod's assigned licenses count
-    const totalNewLicenses = newUsers.reduce((sum: number, user: any) => sum + (user.licenses || 0), 0);
-    const totalExistingLicenseIncrease = existingUsers.reduce((sum: number, user: any, index: number) => {
-      const existing = updatedUsers[index];
-      if (!existing) return sum;
-      const previousLicenses = existing.licenses || 0;
-      const newLicenses = user.licenses || 0;
-      return sum + Math.max(0, newLicenses - previousLicenses);
-    }, 0);
-    
-    pod.assignedLicenses = (pod.assignedLicenses || 0) + totalNewLicenses + totalExistingLicenseIncrease;
+    pod.assignedLicenses = (pod.assignedLicenses || 0) + totalAssignedLicenseIncrease;
+
+    // ✅ Clean up retention records
+    if (retentionRecords.length > 0) {
+      await PodCreditRetention.deleteMany({ _id: { $in: retentionRecords.map(r => r._id) } });
+    }
 
     await pod.save();
 
@@ -952,7 +1027,7 @@ export const bulkAddPodUsers = async (
     await logPodActivity(
       pod._id as mongoose.Types.ObjectId,
       "bulk-add-users",
-      `Bulk added ${addedCount} new and ${updatedCount} existing users.`,
+      `Bulk added ${addedCount} new and ${updatedCount} existing users.${retentionRecords.length > 0 ? ` Restored credits for ${retentionRecords.length} users.` : ""}`,
       admin._id as mongoose.Types.ObjectId
     );
 
@@ -961,6 +1036,7 @@ export const bulkAddPodUsers = async (
       podId,
       addedUsers: addedCount,
       updatedUsers: updatedCount,
+      restoredUserCount: retentionRecords.length
     });
   } catch (error) {
     console.error("❌ Error in bulkAddPodUsers:", error);
@@ -1035,13 +1111,22 @@ export const addSingleUserToPod = async (
         ? "IT Profession" // ✅ fixed enum value
         : undefined;
 
+    // ✅ Check for retained credits
+    const retainedRecord = await PodCreditRetention.findOne({
+      email: email.toLowerCase(),
+      podId: pod._id,
+    });
+
+    const retainedCredits = retainedRecord ? retainedRecord.credits : 0;
+    const finalLicensesToUpdate = (licenses || 0) + retainedCredits;
+
     const userDetails = {
       email: email.toLowerCase(),
       name: pod.type === "private" ? "Pending Registration" : name,
       qualification: pod.type !== "private" ? qualification : undefined,
       dob: pod.type !== "private" && dob ? new Date(dob) : undefined,
       uniqueId: uniqueId || null,
-      licenses: licenses || 0,
+      licenses: finalLicensesToUpdate,
       profession,
       schoolOrCollege:
         pod.type === "institution" ? pod.institutionName : undefined,
@@ -1061,19 +1146,21 @@ export const addSingleUserToPod = async (
 
       await user.save();
 
-      // Record license assignment transaction for new user
-      if (licenses && licenses > 0) {
+      // Record license assignment transaction for new user (including restored credits)
+      if (finalLicensesToUpdate > 0) {
         await recordLicenseAssignment(
           user._id as mongoose.Types.ObjectId,
-          licenses,
+          finalLicensesToUpdate,
           pod._id as mongoose.Types.ObjectId,
           requester._id as mongoose.Types.ObjectId,
           "Pod Assignment",
-          `Licenses assigned during pod user creation for pod "${pod.name}"`
+          `Licenses assigned during pod user creation for pod "${pod.name}"${
+            retainedCredits > 0 ? ` (Restored ${retainedCredits} previous credits)` : ""
+          }`
         );
         
         // Update pod's assigned licenses count
-        pod.assignedLicenses = (pod.assignedLicenses || 0) + licenses;
+        pod.assignedLicenses = (pod.assignedLicenses || 0) + finalLicensesToUpdate;
       }
 
       if (pod.type === "private") {
@@ -1089,30 +1176,32 @@ export const addSingleUserToPod = async (
         status: "pending",
       });
     } else {
-      const previousLicenses = user?.licenses || 0;
+      const previousTotalLicenses = user?.licenses || 0;
 
       if (profileLocked && user) {
         Object.assign(user, userDetails);
         await user.save();
-      } else if (user && licenses) {
-        // Update licenses even for private pods
-        user.licenses = licenses;
+      } else if (user) {
+        // Update to final amount (including restored)
+        user.licenses = finalLicensesToUpdate;
         if (uniqueId) {
           user.uniqueId = uniqueId;
         }
         await user.save();
       }
 
-      // Record license assignment transaction if licenses changed
-      if (user && licenses && licenses > previousLicenses) {
-        const licensesDifference = licenses - previousLicenses;
+      // Record license assignment transaction if licenses increased
+      if (user && finalLicensesToUpdate > previousTotalLicenses) {
+        const licensesDifference = finalLicensesToUpdate - previousTotalLicenses;
         await recordLicenseAssignment(
           user._id as mongoose.Types.ObjectId,
           licensesDifference,
           pod._id as mongoose.Types.ObjectId,
           requester._id as mongoose.Types.ObjectId,
           "Pod Assignment",
-          `Licenses assigned during pod user update for pod "${pod.name}"`
+          `Licenses assigned during pod user update for pod "${pod.name}"${
+            retainedCredits > 0 ? ` (Restored ${retainedCredits} previous credits)` : ""
+          }`
         );
         
         // Update pod's assigned licenses count
@@ -1136,20 +1225,26 @@ export const addSingleUserToPod = async (
       );
     }
 
+    // ✅ Clear retained credits if they were used
+    if (retainedRecord) {
+      await PodCreditRetention.deleteOne({ _id: retainedRecord._id });
+    }
+
     await pod.save();
 
     await logPodActivity(
       pod._id as mongoose.Types.ObjectId,
       "add-user",
-      `User ${email} added to pod.`,
+      `User ${email} added to pod.${retainedCredits > 0 ? ` Restored ${retainedCredits} retained credits.` : ""}`,
       requester._id as mongoose.Types.ObjectId,
       true
     );
 
     res.status(200).json({
-      message: `✅ User ${email} added to pod successfully.`,
+      message: `✅ User ${email} added to pod successfully.${retainedCredits > 0 ? ` (Restored ${retainedCredits} credits)` : ""}`,
       podId: pod._id,
       userId: user?._id,
+      restoredCredits: retainedCredits,
     });
   } catch (error) {
     console.error("❌ Error adding single user to pod:", error);
@@ -1190,6 +1285,47 @@ export const removePodUser = async (
     }
 
     const user = await User.findById(userId);
+    let retainedCredits = 0;
+
+    // ✅ Credit Preservation Logic
+    if (user && user.licenses > 0) {
+      retainedCredits = user.licenses;
+
+      // 1. Store retained credits in database
+      await PodCreditRetention.create({
+        email: user.email.toLowerCase(),
+        credits: retainedCredits,
+        podId: pod._id,
+        removedAt: new Date(),
+      });
+
+      // 2. Decrement pod's assigned licenses count
+      pod.assignedLicenses = Math.max(0, (pod.assignedLicenses || 0) - retainedCredits);
+
+      // 3. Record license deduction transaction (for logging/audit)
+      await recordLicenseDeduction(
+        user._id as mongoose.Types.ObjectId,
+        retainedCredits,
+        requester._id as mongoose.Types.ObjectId,
+        "Admin Adjustment",
+        `Licenses retained due to removal from pod "${pod.name}"`
+      );
+
+      // 4. Reset user's license count to 0 (since they are no longer in the pod)
+      user.licenses = 0;
+      
+      // ✅ Unlock profile if applicable (only for non-private pods)
+      if (pod.type !== "private") {
+        user.profileLocked = false;
+      }
+      await user.save();
+    } else if (user) {
+      // ✅ Unlock profile if applicable (only for non-private pods)
+      if (pod.type !== "private") {
+        user.profileLocked = false;
+        await user.save();
+      }
+    }
 
     // ✅ Remove user from invitedUsers array (if present)
     pod.invitedUsers = (pod.invitedUsers || []).filter(
@@ -1198,20 +1334,14 @@ export const removePodUser = async (
 
     await pod.save();
 
-    // ✅ Unlock profile if applicable
-    if (pod.type !== "private" && user) {
-      user.profileLocked = false;
-      await user.save();
-    }
-
-    // ✅ Record license deduction transaction if specified
+    // ✅ Record manual license refund transaction if specified (separate from retention)
     if (user && licenseRefund && licenseRefund > 0) {
       await recordLicenseDeduction(
         user._id as mongoose.Types.ObjectId,
         licenseRefund,
         requester._id as mongoose.Types.ObjectId,
         "Refund",
-        `Licenses refunded due to removal from pod "${pod.name}"`
+        `Additional licenses refunded during removal from pod "${pod.name}"`
       );
     }
 
@@ -1219,18 +1349,19 @@ export const removePodUser = async (
     await logPodActivity(
       pod._id as mongoose.Types.ObjectId,
       "remove-user",
-      `User ${user?.email || userId} removed from pod "${pod.name}"${
-        licenseRefund ? ` with license refund of ${licenseRefund}` : ""
-      }`,
+      `User ${user?.email || userId} removed from pod "${pod.name}".${
+        retainedCredits > 0 ? ` Retained ${retainedCredits} credits.` : ""
+      }${licenseRefund ? ` Additional manual refund of ${licenseRefund}.` : ""}`,
       requester._id as mongoose.Types.ObjectId,
       true
     );
 
-    console.log(`✅ User ${userId} removed from pod ${pod.name}`);
+    console.log(`✅ User ${userId} removed from pod ${pod.name}. Retained: ${retainedCredits}`);
     res.status(200).json({
       message: "User removed from pod successfully.",
       podId: pod._id,
       removedUserId: userId,
+      retainedCredits,
       licenseRefundRecorded: licenseRefund ? true : false,
     });
   } catch (error) {
