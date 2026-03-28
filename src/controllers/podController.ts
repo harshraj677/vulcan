@@ -891,16 +891,21 @@ export const bulkAddPodUsers = async (
           );
         }
 
-        const alreadyInvited = pod.invitedUsers.find(
-          (i) => i.email === user.email
+        const invite = pod.invitedUsers.find(
+          (i) => i.email.toLowerCase() === user.email.toLowerCase()
         );
-        if (!alreadyInvited) {
+        if (!invite) {
           pod.invitedUsers.push({
             email: user.email,
             userId: existing._id as mongoose.Types.ObjectId,
             status: existing.verified ? "joined" : "pending",
           });
+        } else {
+          // Explicitly update relationship if it was missing during previous invite
+          invite.userId = existing._id as mongoose.Types.ObjectId;
+          invite.status = existing.verified ? "joined" : "pending";
         }
+
 
         // ✅ Queue email for later (fire-and-forget after pod.save)
         emailTasks.push(() => sendEmail(
@@ -1119,15 +1124,20 @@ export const addSingleUserToPod = async (
         pod.assignedLicenses = (pod.assignedLicenses || 0) + licensesDifference;
       }
 
-      const alreadyInvited = pod.invitedUsers?.find((i) => i.email === email);
-      if (!alreadyInvited && user) {
+      const invite = pod.invitedUsers?.find((i) => i.email.toLowerCase() === email.toLowerCase());
+      if (!invite && user) {
         pod.invitedUsers = pod.invitedUsers || [];
         pod.invitedUsers.push({
           email,
           userId: user._id as mongoose.Types.ObjectId,
           status: user.verified ? "joined" : "pending",
         });
+      } else if (invite && user) {
+        // Ensure userId and status are refreshed if the user is being re-added/assigned
+        invite.userId = user._id as mongoose.Types.ObjectId;
+        invite.status = user.verified ? "joined" : "pending";
       }
+
 
       await sendEmail(
         email,
@@ -1191,10 +1201,13 @@ export const removePodUser = async (
 
     const user = await User.findById(userId);
 
-    // ✅ Remove user from invitedUsers array (if present)
+    // ✅ Thorough removal from invitedUsers (by ID and Email to clear any orphans)
     pod.invitedUsers = (pod.invitedUsers || []).filter(
-      (inv) => inv.userId?.toString() !== userId
+      (inv) => 
+        inv.userId?.toString() !== userId && 
+        (!user || inv.email.toLowerCase() !== user.email.toLowerCase())
     );
+
 
     await pod.save();
 
@@ -1238,6 +1251,92 @@ export const removePodUser = async (
     res.status(500).json({ message: "Internal server error." });
   }
 };
+
+/**
+ * @desc Permanently delete a user from the database
+ * @route DELETE /api/pods/:podId/users/:userId/permanent
+ * @access Private (Super Admin or Pod Creator)
+ */
+export const permanentlyDeleteUser = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { podId, userId } = req.params;
+    const requester = req.account;
+
+    console.log(
+      `🔥 ${requester.email} is trying to PERMANENTLY delete user ${userId} from pod ${podId}`
+    );
+
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+
+    // ✅ Centralized access control
+    if (!hasPodAccess(requester, pod)) {
+      res
+        .status(403)
+        .json({ message: "You do not have permission to modify this pod." });
+      return;
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      res.status(404).json({ message: "User not found." });
+      return;
+    }
+
+    // 1. Thorough removal from invitedUsers
+    pod.invitedUsers = (pod.invitedUsers || []).filter(
+      (inv) => 
+        inv.userId?.toString() !== userId && 
+        (!user || inv.email.toLowerCase() !== user.email.toLowerCase())
+    );
+
+
+    // ✅ If user had licenses, refund them back to the pod's assigned count
+    if (user.licenses && user.licenses > 0) {
+      pod.assignedLicenses = Math.max(0, (pod.assignedLicenses || 0) - user.licenses);
+      
+      // Record transaction for trace before user deletion
+      await recordLicenseDeduction(
+        user._id as mongoose.Types.ObjectId,
+        user.licenses,
+        requester._id as mongoose.Types.ObjectId,
+        "Refund",
+        `Licenses returned to pod pool due to permanent deletion of user ${user.email}`
+      );
+    }
+
+    await pod.save();
+
+    const userEmail = user.email;
+
+    // 2. Actually delete the user from the database
+    await User.findByIdAndDelete(userId);
+
+    // 3. Activity Log
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      "permanent-delete-user",
+      `User ${userEmail} (${userId}) was PERMANENTLY deleted from the database.`,
+      requester._id as mongoose.Types.ObjectId,
+      true
+    );
+
+    console.log(`✅ User ${userId} permanently deleted.`);
+    res.status(200).json({
+      message: "User permanently deleted successfully from the database.",
+    });
+  } catch (error) {
+    console.error("❌ Error permanently deleting user:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
 
 /**
  * @desc Soft Delete a Pod

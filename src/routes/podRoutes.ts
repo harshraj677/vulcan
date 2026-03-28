@@ -26,6 +26,7 @@ import {
   //   clonePod,
   getPodAnalytics,
   permanentlyDeletePod,
+  permanentlyDeleteUser,
   setPodLicenses,
   addLicensesToPod,
 } from "../controllers/podController.js";
@@ -123,6 +124,13 @@ router.delete(
   requirePermission("Groups", "edit") as RequestHandler,
   removePodUser as RequestHandler
 );
+
+router.delete(
+  "/:podId/users/:userId/permanent",
+  requirePermission("Groups", "delete") as RequestHandler,
+  permanentlyDeleteUser as RequestHandler
+);
+
 
 // // ✅ Invite Status & Resend
 router.get(
