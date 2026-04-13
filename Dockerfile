@@ -1,9 +1,8 @@
 # Multi-stage build for Node.js/TypeScript backend
-FROM node:20-alpine AS base
+FROM node:20-slim AS base
 
 # Install dependencies only when needed
 FROM base AS deps
-RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 # Copy package files
@@ -25,8 +24,8 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 
-RUN addgroup --system --gid 1001 nodejs
-RUN adduser --system --uid 1001 nodejs
+RUN groupadd --system --gid 1001 nodejs
+RUN useradd --system --uid 1001 --gid nodejs nodejs
 
 # Copy built files
 COPY --from=builder /app/dist ./dist
@@ -38,4 +37,3 @@ USER nodejs
 EXPOSE 5001
 
 CMD ["node", "dist/server.js"]
-

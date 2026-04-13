@@ -30,7 +30,11 @@ export interface IInterview extends Document {
     transcript: string;
     metrics?: Record<string, unknown>;
     audioURL?: string;
+    audioBase64?: string;
+    audioMimeType?: string;
   }> | null;
+  currentQuestionIndex?: number; // Track which question the user is on (for resume)
+  questions?: string[]; // Store the generated question list (for resume)
   resume?: {
     // Resume information
     text?: string;
@@ -88,9 +92,19 @@ const interviewSchema = new Schema<IInterview>(
           transcript: String,
           metrics: Schema.Types.Mixed,
           audioURL: String,
+          audioBase64: String,
+          audioMimeType: String,
         },
       ],
       default: null,
+    },
+    currentQuestionIndex: {
+      type: Number,
+      default: 0,
+    },
+    questions: {
+      type: [String],
+      default: [],
     },
     resume: {
       type: {

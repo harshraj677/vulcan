@@ -12,6 +12,8 @@ import {
   getAllInterviewReports,
   getPodInterviewStatistics,
   deleteInterview,
+  getInProgressInterview,
+  saveInterviewProgress,
 } from "../controllers/interviewController.js";
 
 import { protect } from "../middlewares/authMiddleware.js";
@@ -100,6 +102,16 @@ router.post(
 );
 
 /**
+ * @route GET /api/interviews/in-progress
+ * @desc Get user's in-progress interview (for resume support)
+ * @access Private (Authenticated Users)
+ */
+router.get(
+  "/in-progress",
+  getInProgressInterview as RequestHandler
+);
+
+/**
  * @route GET /api/interviews/:interviewId
  * @desc Get interview details
  * @access Private (User or Admin)
@@ -156,6 +168,22 @@ router.post(
   ],
   validateRequest,
   abandonInterview as unknown as RequestHandler
+);
+
+/**
+ * @route POST /api/interviews/:interviewId/save-progress
+ * @desc Save interview progress for resume support
+ * @access Private (Authenticated Users)
+ */
+router.post(
+  "/:interviewId/save-progress",
+  [
+    param("interviewId")
+      .isMongoId()
+      .withMessage("Invalid interview ID format."),
+  ],
+  validateRequest,
+  saveInterviewProgress as unknown as RequestHandler
 );
 
 

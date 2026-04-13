@@ -4,6 +4,7 @@ import { Interview, type IInterview } from "../models/Interview.js";
 import { User, type IUser } from "../models/User.js";
 import { Transaction, type ITransaction } from "../models/Transaction.js";
 import { Pod, type IPod } from "../models/Pod.js";
+import { enforceAudioStorageLimit } from "../utils/storageManager.js";
 
 interface StartInterviewBody {
   jobRole?: string;
@@ -68,6 +69,37 @@ export const startInterview = async (
     const user = await User.findById(userId);
     if (!user) {
       res.status(404).json({ message: "User not found." });
+      return;
+    }
+
+    // ✅ Check if user already has an in-progress interview (resume support)
+    const existingInProgress = await Interview.findOne({
+      userId: new mongoose.Types.ObjectId(userId),
+      status: { $in: ["started", "in_progress"] },
+    }).sort({ createdAt: -1 });
+
+    if (existingInProgress) {
+      // Return existing in-progress interview — no new license deduction
+      res.status(200).json({
+        message: "You have an interview in progress. Resuming existing session.",
+        interview: {
+          _id: existingInProgress._id,
+          userId: existingInProgress.userId,
+          jobRole: existingInProgress.jobRole,
+          startedAt: existingInProgress.startedAt,
+          status: existingInProgress.status,
+          currentQuestionIndex: existingInProgress.currentQuestionIndex || 0,
+          questions: existingInProgress.questions || [],
+          questionsData: existingInProgress.questionsData || [],
+          resume: existingInProgress.resume,
+        },
+        resumed: true,
+        userBalance: {
+          before: user.licenses || 0,
+          after: user.licenses || 0,
+          deducted: 0,
+        },
+      });
       return;
     }
 
@@ -489,6 +521,16 @@ export const abandonInterview = async (
       abandonReason: reason || "User initiated abandonment",
     };
 
+    // Immediately free up storage space by stripping heavy audio arrays from the abandoned interview
+    // since the user will never resume it.
+    if (interview.questionsData && interview.questionsData.length > 0) {
+      interview.questionsData = interview.questionsData.map((q: any) => ({
+        ...q,
+        audioBase64: undefined,
+        audioURL: undefined,
+      }));
+    }
+
     await interview.save();
 
     res.status(200).json({
@@ -582,6 +624,177 @@ export const updateInterviewFeedback = async (
       error instanceof Error ? error.message : "Internal server error";
     res.status(500).json({
       message: "Error updating interview feedback.",
+      error: errorMessage,
+    });
+  }
+};
+
+/**
+ * @desc Get user's in-progress interview (for resume support)
+ * @route GET /api/interviews/in-progress
+ * @access Private (Authenticated Users)
+ */
+export const getInProgressInterview = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+
+    if (req.role !== "user") {
+      res.status(403).json({
+        message: "Only standard users can check for in-progress interviews.",
+      });
+      return;
+    }
+
+    const userId = requester._id || requester.id;
+
+    // Find the most recent in-progress interview (started or in_progress)
+    const inProgressInterview = await Interview.findOne({
+      userId: new mongoose.Types.ObjectId(userId),
+      status: { $in: ["started", "in_progress"] },
+    }).sort({ createdAt: -1 });
+
+    if (!inProgressInterview) {
+      res.status(200).json({
+        message: "No in-progress interview found.",
+        interview: null,
+      });
+      return;
+    }
+
+    res.status(200).json({
+      message: "In-progress interview found.",
+      interview: {
+        _id: inProgressInterview._id,
+        userId: inProgressInterview.userId,
+        jobRole: inProgressInterview.jobRole,
+        startedAt: inProgressInterview.startedAt,
+        status: inProgressInterview.status,
+        currentQuestionIndex: inProgressInterview.currentQuestionIndex || 0,
+        questions: inProgressInterview.questions || [],
+        questionsData: inProgressInterview.questionsData || [],
+        resume: inProgressInterview.resume,
+        metadata: inProgressInterview.metadata,
+      },
+    });
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error ? error.message : "Internal server error";
+    res.status(500).json({
+      message: "Error checking for in-progress interview.",
+      error: errorMessage,
+    });
+  }
+};
+
+/**
+ * @desc Save interview progress (for resume support — called after each question)
+ * @route POST /api/interviews/:interviewId/save-progress
+ * @access Private (Authenticated Users)
+ */
+export const saveInterviewProgress = async (
+  req: Request<{ interviewId: string }>,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const userId = requester._id || requester.id;
+    const { interviewId } = req.params;
+    const { questionsData, currentQuestionIndex, questions, metadata } = req.body as {
+      questionsData?: Array<{
+        question: string;
+        questionNumber: number;
+        transcript: string;
+        metrics?: Record<string, unknown>;
+        audioURL?: string;
+      }>;
+      currentQuestionIndex?: number;
+      questions?: string[];
+      metadata?: Record<string, any>;
+    };
+
+    // Validate interviewId
+    if (!interviewId || !mongoose.Types.ObjectId.isValid(interviewId)) {
+      res.status(400).json({ message: "Valid interviewId is required." });
+      return;
+    }
+
+    // Fetch interview
+    const interview = await Interview.findById(interviewId);
+    if (!interview) {
+      res.status(404).json({ message: "Interview session not found." });
+      return;
+    }
+
+    // Verify interview belongs to the user
+    if (interview.userId.toString() !== userId.toString()) {
+      res.status(403).json({
+        message: "You do not have permission to update this interview.",
+      });
+      return;
+    }
+
+    // Only allow saving progress for started or in_progress interviews
+    if (interview.status !== "started" && interview.status !== "in_progress") {
+      res.status(400).json({
+        message: `Cannot save progress for interview with status: ${interview.status}`,
+      });
+      return;
+    }
+
+    // Update progress fields
+    if (questionsData !== undefined) {
+      interview.questionsData = questionsData;
+    }
+
+    if (metadata !== undefined) {
+      interview.metadata = { ...interview.metadata, ...metadata };
+    }
+
+    if (currentQuestionIndex !== undefined) {
+      interview.currentQuestionIndex = currentQuestionIndex;
+    }
+
+    if (questions !== undefined && questions.length > 0) {
+      interview.questions = questions;
+    }
+
+    // Mark as in_progress (user has started answering)
+    if (interview.status === "started") {
+      interview.status = "in_progress";
+    }
+
+    interview.metadata = {
+      ...interview.metadata,
+      lastProgressSavedAt: new Date(),
+    };
+
+    await interview.save();
+
+    res.status(200).json({
+      message: "Interview progress saved successfully.",
+      interview: {
+        _id: interview._id,
+        status: interview.status,
+        currentQuestionIndex: interview.currentQuestionIndex,
+        questionsCount: interview.questions?.length || 0,
+        answeredCount: interview.questionsData?.length || 0,
+      },
+    });
+
+    // Run cleanup asynchronously without blocking the response
+    if (questionsData !== undefined) {
+      setTimeout(() => {
+        enforceAudioStorageLimit().catch(err => console.error("Error running storage limit enforcement:", err));
+      }, 0);
+    }
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error ? error.message : "Internal server error";
+    res.status(500).json({
+      message: "Error saving interview progress.",
       error: errorMessage,
     });
   }
