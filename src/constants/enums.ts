@@ -43,3 +43,63 @@ export const TRANSACTION_REASONS = [
 ] as const;
 
 export type TransactionReason = (typeof TRANSACTION_REASONS)[number];
+
+/**
+ * Question Type enum values
+ */
+export const QUESTION_TYPES = [
+  // Core 7 types (Phase 2 — Week 3-4)
+  "MCQ",
+  "MSQ",
+  "FILL_BLANK",
+  "TRUE_FALSE",
+  "NUMERICAL",
+  "MATCH",
+  "ORDER",
+  // Advanced types (Phase 3 — Week 6-10)
+  "CODING",
+  "ESSAY",
+  "SHORT_ANSWER",
+  "CASE_STUDY",
+  // Rich media types (Phase 4 — Week 11-13)
+  "AUDIO_RESPONSE",
+  "VIDEO_RESPONSE",
+  "HOTSPOT",
+  "DIAGRAM",
+  "MATH_EXPRESSION",
+] as const;
+
+export type QuestionType = (typeof QUESTION_TYPES)[number];
+
+/**
+ * Bloom's Taxonomy levels
+ */
+export const BLOOM_LEVELS = [
+  "REMEMBER",
+  "UNDERSTAND",
+  "APPLY",
+  "ANALYZE",
+  "EVALUATE",
+  "CREATE",
+] as const;
+
+export type BloomLevel = (typeof BLOOM_LEVELS)[number];
+
+/**
+ * Question difficulty levels (1-5)
+ */
+export const DIFFICULTY_LEVELS = [1, 2, 3, 4, 5] as const;
+
+export type DifficultyLevel = (typeof DIFFICULTY_LEVELS)[number];
+
+/**
+ * Question source
+ */
+export const QUESTION_SOURCES = [
+  "MANUAL",
+  "CSV_IMPORT",
+  "JSON_IMPORT",
+  "AI_GENERATED",
+] as const;
+
+export type QuestionSource = (typeof QUESTION_SOURCES)[number];
