@@ -33,8 +33,7 @@ const questionFolderSchema = new Schema<IQuestionFolder>(
       default: null,
     },
     bankId: {
-      type: Schema.Types.ObjectId,
-      ref: "QuestionBank",
+      type: String,
       required: [true, "Bank ID is required"],
       index: true,
     },

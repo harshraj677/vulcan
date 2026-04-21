@@ -2,6 +2,8 @@ import type { Request, Response } from "express";
 import { Question } from "../models/Question.js";
 import { QuestionVersion } from "../models/QuestionVersion.js";
 import { validatePayload } from "../services/question.service.js";
+import { generateQuestionIdNumber } from "../services/questionId.service.js";
+import { generateExplanation } from "../services/geminiExplain.service.js";
 import { QUESTION_TYPES, DIFFICULTY_LEVELS, BLOOM_LEVELS } from "../constants/enums.js";
 
 // ========== #Q03: POST /api/questions ==========
@@ -33,6 +35,7 @@ export const createQuestion = async (
       correctFeedback,
       incorrectFeedback,
       partiallyCorrectFeedback,
+      explanation,
       status,
       idNumber,
     } = req.body;
@@ -112,6 +115,11 @@ export const createQuestion = async (
       }
     }
 
+    // Auto-generate idNumber from folder hierarchy if user didn't supply one
+    const finalIdNumber = idNumber && idNumber.trim()
+      ? idNumber.trim()
+      : await generateQuestionIdNumber(tenantId || "default", folderId);
+
     const question = await Question.create({
       tenantId,
       bankId,
@@ -137,8 +145,9 @@ export const createQuestion = async (
       correctFeedback: correctFeedback || "",
       incorrectFeedback: incorrectFeedback || "",
       partiallyCorrectFeedback: partiallyCorrectFeedback || "",
+      explanation: explanation || "",
       status: status || "ready",
-      idNumber: idNumber || null,
+      idNumber: finalIdNumber,
       createdBy: req.account?._id,
     });
 
@@ -297,6 +306,7 @@ export const updateQuestion = async (
       // Moodle-inspired
       "defaultMark", "penalty", "hints",
       "generalFeedback", "correctFeedback", "incorrectFeedback", "partiallyCorrectFeedback",
+      "explanation",
       "status", "idNumber",
     ];
     for (const field of allowedFields) {
@@ -466,5 +476,42 @@ export const bulkImportQuestions = async (
   } catch (error: any) {
     console.error("❌ Error in bulk import:", error);
     res.status(500).json({ message: error.message || "Failed to bulk import questions" });
+  }
+};
+
+// ========== POST /api/questions/generate-explanation ==========
+// Takes a draft question (type + content + payload) and returns an AI-generated
+// explanation for the correct answer. Useful before saving the question.
+export const aiGenerateExplanation = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { type, content, payload, subject, topic } = req.body;
+
+    if (!type || !QUESTION_TYPES.includes(type)) {
+      res.status(400).json({ message: "Valid question type is required" });
+      return;
+    }
+    if (!content || typeof content !== "string" || content.trim().length < 3) {
+      res.status(400).json({ message: "Question content is required" });
+      return;
+    }
+    if (!payload || typeof payload !== "object") {
+      res.status(400).json({ message: "Question payload is required" });
+      return;
+    }
+
+    const payloadError = validatePayload(type, payload);
+    if (payloadError) {
+      res.status(400).json({ message: `Cannot generate explanation: ${payloadError}` });
+      return;
+    }
+
+    const explanation = await generateExplanation({ type, content, payload, subject, topic });
+    res.status(200).json({ explanation });
+  } catch (error: any) {
+    console.error("❌ AI explanation error:", error);
+    res.status(500).json({ message: error.message || "Failed to generate explanation" });
   }
 };

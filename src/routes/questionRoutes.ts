@@ -10,6 +10,7 @@ import {
   deleteQuestion,
   getQuestionVersions,
   bulkImportQuestions,
+  aiGenerateExplanation,
 } from "../controllers/questionController.js";
 
 import {
@@ -44,6 +45,9 @@ router.use(requireAdmin() as RequestHandler);
 
 // Bulk import (before :id routes)
 router.post("/bulk-import", bulkImportQuestions as RequestHandler);
+
+// AI: generate explanation for a draft question (no persistence)
+router.post("/generate-explanation", aiGenerateExplanation as RequestHandler);
 
 // AI Generation (before :id routes)
 const pdfUpload = multer({

@@ -99,6 +99,7 @@ export interface IQuestion extends Document {
   correctFeedback?: string; // shown when answer is fully correct
   incorrectFeedback?: string; // shown when answer is fully wrong
   partiallyCorrectFeedback?: string; // shown when answer is partially correct
+  explanation: string; // detailed explanation of why the correct answer is correct (shown after answering)
   // --- Moodle-inspired workflow fields ---
   status: "draft" | "ready" | "hidden"; // Moodle: question_versions.status
   idNumber?: string; // Moodle: idnumber — external reference ID for cross-system linking
@@ -261,6 +262,10 @@ const questionSchema = new Schema<IQuestion>(
       default: "",
     },
     partiallyCorrectFeedback: {
+      type: String,
+      default: "",
+    },
+    explanation: {
       type: String,
       default: "",
     },
