@@ -265,6 +265,71 @@ export const updateFolder = async (req: Request, res: Response): Promise<void> =
   }
 };
 
+// Move a folder to a new parent (for drag-drop)
+export const moveFolder = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { folderId, newParentId } = req.body;
+    if (!folderId) {
+      res.status(400).json({ message: "folderId is required" });
+      return;
+    }
+
+    const folder = await QuestionFolder.findById(folderId);
+    if (!folder) {
+      res.status(404).json({ message: "Folder not found" });
+      return;
+    }
+
+    // Prevent circular references (can't move a folder into itself or its descendants)
+    if (newParentId) {
+      const newParent = await QuestionFolder.findById(newParentId);
+      if (!newParent) {
+        res.status(404).json({ message: "New parent not found" });
+        return;
+      }
+      if (newParent.path.startsWith(folder.path)) {
+        res.status(400).json({ message: "Cannot move folder into its own descendant" });
+        return;
+      }
+    }
+
+    // Compute new path + depth
+    const oldPath = folder.path;
+    let newPath: string;
+    let newDepth: number;
+
+    if (newParentId) {
+      const parent = await QuestionFolder.findById(newParentId);
+      newPath = `${parent!.path}/${folder.name.toLowerCase().replace(/\s+/g, "-")}`;
+      newDepth = parent!.depth + 1;
+    } else {
+      newPath = `/${folder.name.toLowerCase().replace(/\s+/g, "-")}`;
+      newDepth = 0;
+    }
+
+    // Update this folder
+    folder.parentFolderId = (newParentId || null) as any;
+    folder.path = newPath;
+    folder.depth = newDepth;
+    await folder.save();
+
+    // Update all descendants' paths (replace old path prefix with new)
+    if (oldPath !== newPath) {
+      const depthDelta = newDepth - folder.depth;
+      const descendants = await QuestionFolder.find({ path: { $regex: `^${oldPath}/` } });
+      for (const d of descendants) {
+        d.path = d.path.replace(oldPath, newPath);
+        d.depth = d.depth + depthDelta;
+        await d.save();
+      }
+    }
+
+    res.status(200).json({ message: "Folder moved", folder });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to move folder" });
+  }
+};
+
 // Delete folder (soft delete)
 export const deleteFolder = async (req: Request, res: Response): Promise<void> => {
   try {

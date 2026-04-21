@@ -11,6 +11,7 @@ import {
   getFolderWithQuestions,
   getFolderAllQuestions,
   updateFolder,
+  moveFolder,
   deleteFolder,
   moveQuestionToFolder,
 } from "../controllers/folderController.js";
@@ -39,5 +40,8 @@ router.delete("/:id", deleteFolder as RequestHandler);
 
 // Move question to folder
 router.post("/move-question", moveQuestionToFolder as RequestHandler);
+
+// Move folder to a new parent (drag-drop)
+router.post("/move-folder", moveFolder as RequestHandler);
 
 export default router;
