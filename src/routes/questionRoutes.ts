@@ -11,6 +11,13 @@ import {
   getQuestionVersions,
   bulkImportQuestions,
   aiGenerateExplanation,
+  duplicateQuestion,
+  bulkDelete,
+  bulkMove,
+  bulkStatus,
+  listTags,
+  renameTag,
+  exportQuestions,
 } from "../controllers/questionController.js";
 
 import {
@@ -49,6 +56,18 @@ router.post("/bulk-import", bulkImportQuestions as RequestHandler);
 // AI: generate explanation for a draft question (no persistence)
 router.post("/generate-explanation", aiGenerateExplanation as RequestHandler);
 
+// Bulk operations (Moodle-inspired question bank actions)
+router.post("/bulk-delete", bulkDelete as RequestHandler);
+router.post("/bulk-move", bulkMove as RequestHandler);
+router.post("/bulk-status", bulkStatus as RequestHandler);
+
+// Tags management
+router.get("/tags", listTags as RequestHandler);
+router.post("/tags/rename", renameTag as RequestHandler);
+
+// Export (before :id routes so it doesn't get caught)
+router.get("/export", exportQuestions as RequestHandler);
+
 // AI Generation (before :id routes)
 const pdfUpload = multer({
   storage: multer.memoryStorage(),
@@ -69,6 +88,9 @@ router.get("/", getQuestions as RequestHandler);
 router.get("/:id", getQuestionById as RequestHandler);
 router.put("/:id", updateQuestion as RequestHandler);
 router.delete("/:id", deleteQuestion as RequestHandler);
+
+// Duplicate a single question
+router.post("/:id/duplicate", duplicateQuestion as RequestHandler);
 
 // Version history
 router.get("/:id/versions", getQuestionVersions as RequestHandler);
