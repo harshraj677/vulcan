@@ -1,0 +1,347 @@
+import mongoose, { Schema, Document, Types } from "mongoose";
+import crypto from "crypto";
+import {
+  type QuestionType,
+  type BloomLevel,
+  type DifficultyLevel,
+  type QuestionSource,
+  QUESTION_TYPES,
+  BLOOM_LEVELS,
+  DIFFICULTY_LEVELS,
+  QUESTION_SOURCES,
+} from "../constants/enums.js";
+
+// --- Payload sub-interfaces per question type ---
+
+export interface IMCQPayload {
+  options: { text: string; isCorrect: boolean }[];
+}
+
+export interface IMSQPayload {
+  options: { text: string; isCorrect: boolean }[];
+  partialCredit: boolean;
+}
+
+export interface IFillBlankPayload {
+  blanks: { acceptedAnswers: string[] }[];
+}
+
+export interface ITrueFalsePayload {
+  correctAnswer: boolean;
+  explanation?: string;
+}
+
+export interface INumericalPayload {
+  correctValue: number;
+  tolerance: number;
+  unit?: string;
+}
+
+export interface IMatchPayload {
+  pairs: { left: string; right: string }[];
+}
+
+export interface IOrderPayload {
+  correctOrder: string[];
+}
+
+export type QuestionPayload =
+  | IMCQPayload
+  | IMSQPayload
+  | IFillBlankPayload
+  | ITrueFalsePayload
+  | INumericalPayload
+  | IMatchPayload
+  | IOrderPayload;
+
+// --- Media attachment ---
+
+export interface IMediaAttachment {
+  url: string;
+  type: "image" | "audio" | "video";
+  altText?: string;
+  sizeBytes?: number;
+}
+
+// --- Progressive Hint (inspired by Moodle's question_hints) ---
+
+export interface IQuestionHint {
+  text: string; // HTML-supported hint text
+  penalty: number; // 0-1 fraction deducted when this hint is shown (e.g. 0.25 = 25%)
+  shownAfterAttempt: number; // 1 = after 1st wrong, 2 = after 2nd wrong, etc.
+  clearWrongAnswers?: boolean; // if true, student keeps wrong answers marked; if false, resets
+}
+
+// --- Main Question interface ---
+
+export interface IQuestion extends Document {
+  tenantId: Types.ObjectId;
+  bankId: Types.ObjectId;
+  folderId?: Types.ObjectId;
+  type: QuestionType;
+  content: string; // HTML from TipTap editor
+  payload: QuestionPayload;
+  difficulty: DifficultyLevel;
+  bloomLevel?: BloomLevel;
+  subject: string;
+  topic: string;
+  subtopic?: string;
+  tags: string[];
+  media: IMediaAttachment[];
+  source: QuestionSource;
+  isActive: boolean;
+  version: number;
+  // --- Moodle-inspired grading fields ---
+  defaultMark: number; // Moodle: defaultmark — max points this question is worth
+  penalty: number; // Moodle: penalty — 0-1 fraction deducted per wrong attempt (for adaptive mode)
+  hints: IQuestionHint[]; // Moodle: question_hints — progressive hints with penalties
+  generalFeedback: string; // Moodle: general feedback shown to all after attempt regardless of correctness
+  correctFeedback?: string; // shown when answer is fully correct
+  incorrectFeedback?: string; // shown when answer is fully wrong
+  partiallyCorrectFeedback?: string; // shown when answer is partially correct
+  explanation: string; // detailed explanation of why the correct answer is correct (shown after answering)
+  // --- Moodle-inspired workflow fields ---
+  status: "draft" | "ready" | "hidden"; // Moodle: question_versions.status
+  idNumber?: string; // Moodle: idnumber — external reference ID for cross-system linking
+  // --- Quality fields ---
+  qualityScore?: number;
+  qualityStatus: "pending" | "approved" | "rejected" | "needs_review";
+  duplicateOf?: Types.ObjectId;
+  contentHash?: string;
+  rubricId?: Types.ObjectId;
+  createdBy: Types.ObjectId;
+  updatedBy?: Types.ObjectId;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const mediaAttachmentSchema = new Schema(
+  {
+    url: { type: String, required: true },
+    type: { type: String, enum: ["image", "audio", "video"], required: true },
+    altText: { type: String, default: "" },
+    sizeBytes: { type: Number },
+  },
+  { _id: false }
+);
+
+// Progressive hint sub-schema (Moodle-inspired)
+const hintSchema = new Schema(
+  {
+    text: { type: String, required: true },
+    penalty: { type: Number, required: true, min: 0, max: 1 },
+    shownAfterAttempt: { type: Number, required: true, min: 1 },
+    clearWrongAnswers: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
+const questionSchema = new Schema<IQuestion>(
+  {
+    tenantId: {
+      type: String,
+      required: [true, "Tenant ID is required"],
+      index: true,
+    },
+    bankId: {
+      type: String,
+      required: [true, "Question Bank ID is required"],
+      index: true,
+    },
+    folderId: {
+      type: Schema.Types.ObjectId,
+      ref: "QuestionFolder",
+      default: null,
+      index: true,
+    },
+    type: {
+      type: String,
+      enum: {
+        values: QUESTION_TYPES,
+        message: "Invalid question type: {VALUE}",
+      },
+      required: [true, "Question type is required"],
+    },
+    content: {
+      type: String,
+      required: [true, "Question content is required"],
+      trim: true,
+    },
+    payload: {
+      type: Schema.Types.Mixed,
+      required: [true, "Question payload is required"],
+    },
+    difficulty: {
+      type: Number,
+      enum: {
+        values: DIFFICULTY_LEVELS,
+        message: "Difficulty must be between 1 and 5, got {VALUE}",
+      },
+      required: [true, "Difficulty level is required"],
+    },
+    bloomLevel: {
+      type: String,
+      enum: {
+        values: BLOOM_LEVELS,
+        message: "Invalid Bloom level: {VALUE}",
+      },
+      default: null,
+    },
+    subject: {
+      type: String,
+      required: [true, "Subject is required"],
+      trim: true,
+    },
+    topic: {
+      type: String,
+      required: [true, "Topic is required"],
+      trim: true,
+    },
+    subtopic: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    tags: {
+      type: [String],
+      default: [],
+    },
+    media: {
+      type: [mediaAttachmentSchema],
+      default: [],
+      validate: [
+        {
+          validator: (val: IMediaAttachment[]) => val.length <= 5,
+          message: "Maximum 5 media attachments allowed",
+        },
+      ],
+    },
+    source: {
+      type: String,
+      enum: {
+        values: QUESTION_SOURCES,
+        message: "Invalid question source: {VALUE}",
+      },
+      default: "MANUAL",
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    version: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
+    // --- Moodle-inspired grading ---
+    defaultMark: {
+      type: Number,
+      default: 1,
+      min: 0,
+    },
+    penalty: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 1,
+    },
+    hints: {
+      type: [hintSchema],
+      default: [],
+    },
+    generalFeedback: {
+      type: String,
+      default: "",
+    },
+    correctFeedback: {
+      type: String,
+      default: "",
+    },
+    incorrectFeedback: {
+      type: String,
+      default: "",
+    },
+    partiallyCorrectFeedback: {
+      type: String,
+      default: "",
+    },
+    explanation: {
+      type: String,
+      default: "",
+    },
+    // --- Workflow ---
+    status: {
+      type: String,
+      enum: ["draft", "ready", "hidden"],
+      default: "ready",
+      index: true,
+    },
+    idNumber: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    createdBy: {
+      type: Schema.Types.ObjectId,
+      ref: "Admin",
+      required: [true, "Created by is required"],
+    },
+    qualityScore: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: null,
+    },
+    qualityStatus: {
+      type: String,
+      enum: ["pending", "approved", "rejected", "needs_review"],
+      default: "pending",
+    },
+    duplicateOf: {
+      type: Schema.Types.ObjectId,
+      ref: "Question",
+      default: null,
+    },
+    contentHash: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    rubricId: {
+      type: Schema.Types.ObjectId,
+      ref: "QuestionRubric",
+      default: null,
+    },
+    updatedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+  },
+  { timestamps: true }
+);
+
+// --- Pre-save: generate content hash for duplicate detection ---
+questionSchema.pre("save", function (next) {
+  if (this.isModified("content")) {
+    const normalized = this.content
+      .replace(/<[^>]*>/g, "") // strip HTML tags
+      .replace(/\s+/g, " ")   // normalize whitespace
+      .trim()
+      .toLowerCase();
+    this.contentHash = crypto.createHash("md5").update(normalized).digest("hex");
+  }
+  next();
+});
+
+// --- Compound indexes from acceptance criteria ---
+questionSchema.index({ tenantId: 1, bankId: 1, isActive: 1 });
+questionSchema.index({ tenantId: 1, subject: 1, topic: 1, difficulty: 1 });
+questionSchema.index({ tenantId: 1, type: 1 });
+questionSchema.index({ tenantId: 1, tags: 1 });
+questionSchema.index({ folderId: 1, isActive: 1 });
+questionSchema.index({ bankId: 1, folderId: 1 });
+questionSchema.index({ tenantId: 1, idNumber: 1 }, { sparse: true });
+questionSchema.index({ tenantId: 1, status: 1 });
+
+export const Question = mongoose.model<IQuestion>("Question", questionSchema);

@@ -22,7 +22,10 @@ import interviewRoutes from "./routes/interviewRoutes.js";
 import paymentRoutes from "./routes/paymentRoutes.js";
 import cartRoutes from "./routes/cartRoutes.js";
 import orderRoutes from "./routes/orderRoutes.js";
+import questionRoutes from "./routes/questionRoutes.js";
+import folderRoutes from "./routes/folderRoutes.js";
 import { initializeSuperAdmin } from "./utils/initializeSuperAdmin.js";
+import { startAIWorker } from "./workers/ai-generation.worker.js";
 import { mockInitializeSuperAdmin } from "./utils/mockInitializeSuperAdmin.js";
 
 // ✅ Environment variable validation (re-enabled with proper values)
@@ -113,6 +116,8 @@ app.use("/api/interviews", interviewRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/cart", cartRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/questions", questionRoutes);
+app.use("/api/folders", folderRoutes);
 
 // ✅ Health and Root routes
 app.get("/", (_req: Request, res: Response) => {
@@ -147,6 +152,8 @@ const startServer = async () => {
       await connectDB();
       await initializeSuperAdmin();
       console.log("✅ Super Admin initialization completed.");
+      // Start AI generation worker (requires Redis)
+      startAIWorker();
     }
 
     // Request timeout (10 minutes)

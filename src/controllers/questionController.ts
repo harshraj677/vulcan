@@ -1,0 +1,517 @@
+import type { Request, Response } from "express";
+import { Question } from "../models/Question.js";
+import { QuestionVersion } from "../models/QuestionVersion.js";
+import { validatePayload } from "../services/question.service.js";
+import { generateQuestionIdNumber } from "../services/questionId.service.js";
+import { generateExplanation } from "../services/geminiExplain.service.js";
+import { QUESTION_TYPES, DIFFICULTY_LEVELS, BLOOM_LEVELS } from "../constants/enums.js";
+
+// ========== #Q03: POST /api/questions ==========
+
+export const createQuestion = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const {
+      tenantId,
+      bankId,
+      folderId,
+      type,
+      content,
+      payload,
+      difficulty,
+      bloomLevel,
+      subject,
+      topic,
+      subtopic,
+      tags,
+      source,
+      // Moodle-inspired fields
+      defaultMark,
+      penalty,
+      hints,
+      generalFeedback,
+      correctFeedback,
+      incorrectFeedback,
+      partiallyCorrectFeedback,
+      explanation,
+      status,
+      idNumber,
+    } = req.body;
+
+    // Validate question type
+    if (!type || !QUESTION_TYPES.includes(type)) {
+      res.status(400).json({ message: `Invalid question type. Must be one of: ${QUESTION_TYPES.join(", ")}` });
+      return;
+    }
+
+    // Validate difficulty
+    if (!difficulty || !DIFFICULTY_LEVELS.includes(difficulty)) {
+      res.status(400).json({ message: "Difficulty must be between 1 and 5" });
+      return;
+    }
+
+    // Validate bloom level if provided
+    if (bloomLevel && !BLOOM_LEVELS.includes(bloomLevel)) {
+      res.status(400).json({ message: `Invalid Bloom level. Must be one of: ${BLOOM_LEVELS.join(", ")}` });
+      return;
+    }
+
+    // Validate payload using the service
+    const payloadError = validatePayload(type, payload);
+    if (payloadError) {
+      res.status(400).json({ message: `Payload validation failed: ${payloadError}` });
+      return;
+    }
+
+    // Validate Moodle-inspired fields
+    if (penalty !== undefined && (penalty < 0 || penalty > 1)) {
+      res.status(400).json({ message: "Penalty must be between 0 and 1" });
+      return;
+    }
+    if (defaultMark !== undefined && defaultMark < 0) {
+      res.status(400).json({ message: "Default mark must be >= 0" });
+      return;
+    }
+    if (status && !["draft", "ready", "hidden"].includes(status)) {
+      res.status(400).json({ message: "Status must be draft, ready, or hidden" });
+      return;
+    }
+    if (hints && Array.isArray(hints)) {
+      for (let i = 0; i < hints.length; i++) {
+        const h = hints[i];
+        if (!h.text || typeof h.text !== "string") {
+          res.status(400).json({ message: `Hint ${i + 1} must have text` });
+          return;
+        }
+        if (typeof h.penalty !== "number" || h.penalty < 0 || h.penalty > 1) {
+          res.status(400).json({ message: `Hint ${i + 1} penalty must be 0-1` });
+          return;
+        }
+        if (typeof h.shownAfterAttempt !== "number" || h.shownAfterAttempt < 1) {
+          res.status(400).json({ message: `Hint ${i + 1} shownAfterAttempt must be >= 1` });
+          return;
+        }
+      }
+    }
+
+    // Handle media from uploaded files
+    const media: any[] = [];
+    if (req.files && Array.isArray(req.files)) {
+      for (const file of req.files) {
+        const mediaType = file.mimetype.startsWith("image/")
+          ? "image"
+          : file.mimetype.startsWith("audio/")
+          ? "audio"
+          : "video";
+
+        media.push({
+          url: `/uploads/questions/${file.filename || file.originalname}`,
+          type: mediaType,
+          altText: "",
+          sizeBytes: file.size,
+        });
+      }
+    }
+
+    // Auto-generate idNumber from folder hierarchy if user didn't supply one
+    const finalIdNumber = idNumber && idNumber.trim()
+      ? idNumber.trim()
+      : await generateQuestionIdNumber(tenantId || "default", folderId);
+
+    const question = await Question.create({
+      tenantId,
+      bankId,
+      folderId: folderId || null,
+      type,
+      content,
+      payload,
+      difficulty,
+      bloomLevel: bloomLevel || null,
+      subject,
+      topic,
+      subtopic: subtopic || null,
+      tags: tags || [],
+      media,
+      source: source || "MANUAL",
+      isActive: true,
+      version: 1,
+      // Moodle-inspired fields
+      defaultMark: defaultMark !== undefined ? defaultMark : 1,
+      penalty: penalty !== undefined ? penalty : 0,
+      hints: hints || [],
+      generalFeedback: generalFeedback || "",
+      correctFeedback: correctFeedback || "",
+      incorrectFeedback: incorrectFeedback || "",
+      partiallyCorrectFeedback: partiallyCorrectFeedback || "",
+      explanation: explanation || "",
+      status: status || "ready",
+      idNumber: finalIdNumber,
+      createdBy: req.account?._id,
+    });
+
+    res.status(201).json({
+      message: "Question created successfully",
+      question,
+    });
+  } catch (error: any) {
+    console.error("❌ Error creating question:", error);
+    res.status(500).json({ message: error.message || "Failed to create question" });
+  }
+};
+
+// ========== #Q04: GET /api/questions (list with filters) ==========
+
+export const getQuestions = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const {
+      tenantId,
+      bankId,
+      subject,
+      topic,
+      difficulty,
+      type,
+      search,
+      isActive,
+      page = "1",
+      limit = "20",
+    } = req.query;
+
+    const filter: Record<string, any> = {};
+
+    if (tenantId) filter.tenantId = tenantId;
+    if (bankId) filter.bankId = bankId;
+    if (subject) filter.subject = subject;
+    if (topic) filter.topic = topic;
+    if (difficulty) filter.difficulty = Number(difficulty);
+    if (type) filter.type = type;
+    if (isActive !== undefined) filter.isActive = isActive === "true";
+
+    if (search) {
+      filter.$or = [
+        { content: { $regex: search, $options: "i" } },
+        { subject: { $regex: search, $options: "i" } },
+        { topic: { $regex: search, $options: "i" } },
+        { tags: { $in: [new RegExp(search as string, "i")] } },
+      ];
+    }
+
+    const pageNum = Math.max(1, parseInt(page as string));
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string)));
+    const skip = (pageNum - 1) * limitNum;
+
+    const [questions, total] = await Promise.all([
+      Question.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limitNum)
+        .populate("createdBy", "name email")
+        .lean(),
+      Question.countDocuments(filter),
+    ]);
+
+    res.status(200).json({
+      questions,
+      pagination: {
+        page: pageNum,
+        limit: limitNum,
+        total,
+        totalPages: Math.ceil(total / limitNum),
+      },
+    });
+  } catch (error: any) {
+    console.error("❌ Error fetching questions:", error);
+    res.status(500).json({ message: error.message || "Failed to fetch questions" });
+  }
+};
+
+// ========== #Q04: GET /api/questions/:id ==========
+
+export const getQuestionById = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { id } = req.params;
+
+    const question = await Question.findById(id)
+      .populate("createdBy", "name email")
+      .populate("updatedBy", "name email");
+
+    if (!question) {
+      res.status(404).json({ message: "Question not found" });
+      return;
+    }
+
+    res.status(200).json({ question });
+  } catch (error: any) {
+    console.error("❌ Error fetching question:", error);
+    res.status(500).json({ message: error.message || "Failed to fetch question" });
+  }
+};
+
+// ========== PUT /api/questions/:id (update + version history) ==========
+
+export const updateQuestion = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const updates = req.body;
+
+    const question = await Question.findById(id);
+    if (!question) {
+      res.status(404).json({ message: "Question not found" });
+      return;
+    }
+
+    // If type or payload changed, validate
+    const newType = updates.type || question.type;
+    const newPayload = updates.payload || question.payload;
+    if (updates.type || updates.payload) {
+      const payloadError = validatePayload(newType, newPayload);
+      if (payloadError) {
+        res.status(400).json({ message: `Payload validation failed: ${payloadError}` });
+        return;
+      }
+    }
+
+    // Save current state as a version snapshot
+    await QuestionVersion.create({
+      questionId: question._id,
+      version: question.version,
+      type: question.type,
+      content: question.content,
+      payload: question.payload,
+      difficulty: question.difficulty,
+      bloomLevel: question.bloomLevel,
+      subject: question.subject,
+      topic: question.topic,
+      subtopic: question.subtopic,
+      tags: question.tags,
+      media: question.media,
+      editedBy: req.account?._id,
+      editReason: updates.editReason || null,
+    });
+
+    // Apply updates
+    const allowedFields = [
+      "type", "content", "payload", "difficulty", "bloomLevel",
+      "subject", "topic", "subtopic", "tags", "isActive",
+      // Moodle-inspired
+      "defaultMark", "penalty", "hints",
+      "generalFeedback", "correctFeedback", "incorrectFeedback", "partiallyCorrectFeedback",
+      "explanation",
+      "status", "idNumber",
+    ];
+    for (const field of allowedFields) {
+      if (updates[field] !== undefined) {
+        (question as any)[field] = updates[field];
+      }
+    }
+    question.version += 1;
+    question.updatedBy = req.account?._id;
+
+    await question.save();
+
+    res.status(200).json({
+      message: "Question updated successfully",
+      question,
+    });
+  } catch (error: any) {
+    console.error("❌ Error updating question:", error);
+    res.status(500).json({ message: error.message || "Failed to update question" });
+  }
+};
+
+// ========== DELETE /api/questions/:id ==========
+
+export const deleteQuestion = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const question = await Question.findById(id);
+
+    if (!question) {
+      res.status(404).json({ message: "Question not found" });
+      return;
+    }
+
+    // Soft delete
+    question.isActive = false;
+    await question.save();
+
+    res.status(200).json({ message: "Question deleted successfully" });
+  } catch (error: any) {
+    console.error("❌ Error deleting question:", error);
+    res.status(500).json({ message: error.message || "Failed to delete question" });
+  }
+};
+
+// ========== GET /api/questions/:id/versions ==========
+
+export const getQuestionVersions = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { id } = req.params;
+
+    const versions = await QuestionVersion.find({ questionId: id })
+      .sort({ version: -1 })
+      .populate("editedBy", "name email")
+      .lean();
+
+    res.status(200).json({ versions });
+  } catch (error: any) {
+    console.error("❌ Error fetching versions:", error);
+    res.status(500).json({ message: error.message || "Failed to fetch versions" });
+  }
+};
+
+// ========== #Q12: POST /api/questions/bulk-import ==========
+
+export const bulkImportQuestions = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { tenantId, bankId, questions: questionsData, dryRun } = req.body;
+
+    if (!Array.isArray(questionsData) || questionsData.length === 0) {
+      res.status(400).json({ message: "Questions array is required and must not be empty" });
+      return;
+    }
+
+    const results = {
+      total: questionsData.length,
+      valid: 0,
+      invalid: 0,
+      errors: [] as { index: number; error: string }[],
+      created: [] as any[],
+    };
+
+    const validQuestions: any[] = [];
+
+    for (let i = 0; i < questionsData.length; i++) {
+      const q = questionsData[i];
+
+      // Basic field check
+      if (!q.type || !QUESTION_TYPES.includes(q.type)) {
+        results.invalid++;
+        results.errors.push({ index: i, error: `Invalid or missing question type` });
+        continue;
+      }
+      if (!q.content || typeof q.content !== "string") {
+        results.invalid++;
+        results.errors.push({ index: i, error: "Missing question content" });
+        continue;
+      }
+      if (!q.difficulty || !DIFFICULTY_LEVELS.includes(q.difficulty)) {
+        results.invalid++;
+        results.errors.push({ index: i, error: "Invalid difficulty (must be 1-5)" });
+        continue;
+      }
+      if (!q.subject || !q.topic) {
+        results.invalid++;
+        results.errors.push({ index: i, error: "Missing subject or topic" });
+        continue;
+      }
+
+      // Validate payload
+      const payloadError = validatePayload(q.type, q.payload);
+      if (payloadError) {
+        results.invalid++;
+        results.errors.push({ index: i, error: payloadError });
+        continue;
+      }
+
+      results.valid++;
+      validQuestions.push({
+        tenantId,
+        bankId,
+        type: q.type,
+        content: q.content,
+        payload: q.payload,
+        difficulty: q.difficulty,
+        bloomLevel: q.bloomLevel || null,
+        subject: q.subject,
+        topic: q.topic,
+        subtopic: q.subtopic || null,
+        tags: q.tags || [],
+        media: [],
+        source: q.source || "JSON_IMPORT",
+        isActive: true,
+        version: 1,
+        createdBy: req.account?._id,
+      });
+    }
+
+    // If dry run, return validation results without writing to DB
+    if (dryRun === true || dryRun === "true") {
+      res.status(200).json({
+        message: "Dry run complete — no questions were saved",
+        ...results,
+      });
+      return;
+    }
+
+    // Insert valid questions (ordered: false so one bad doc doesn't fail the rest)
+    if (validQuestions.length > 0) {
+      const created = await Question.insertMany(validQuestions, { ordered: false });
+      results.created = created;
+    }
+
+    res.status(201).json({
+      message: `Imported ${results.valid} questions (${results.invalid} invalid)`,
+      ...results,
+    });
+  } catch (error: any) {
+    console.error("❌ Error in bulk import:", error);
+    res.status(500).json({ message: error.message || "Failed to bulk import questions" });
+  }
+};
+
+// ========== POST /api/questions/generate-explanation ==========
+// Takes a draft question (type + content + payload) and returns an AI-generated
+// explanation for the correct answer. Useful before saving the question.
+export const aiGenerateExplanation = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { type, content, payload, subject, topic } = req.body;
+
+    if (!type || !QUESTION_TYPES.includes(type)) {
+      res.status(400).json({ message: "Valid question type is required" });
+      return;
+    }
+    if (!content || typeof content !== "string" || content.trim().length < 3) {
+      res.status(400).json({ message: "Question content is required" });
+      return;
+    }
+    if (!payload || typeof payload !== "object") {
+      res.status(400).json({ message: "Question payload is required" });
+      return;
+    }
+
+    const payloadError = validatePayload(type, payload);
+    if (payloadError) {
+      res.status(400).json({ message: `Cannot generate explanation: ${payloadError}` });
+      return;
+    }
+
+    const explanation = await generateExplanation({ type, content, payload, subject, topic });
+    res.status(200).json({ explanation });
+  } catch (error: any) {
+    console.error("❌ AI explanation error:", error);
+    res.status(500).json({ message: error.message || "Failed to generate explanation" });
+  }
+};
