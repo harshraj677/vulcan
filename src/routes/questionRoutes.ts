@@ -18,6 +18,7 @@ import {
   listTags,
   renameTag,
   exportQuestions,
+  importMoodleXml,
 } from "../controllers/questionController.js";
 
 import {
@@ -52,6 +53,13 @@ router.use(requireAdmin() as RequestHandler);
 
 // Bulk import (before :id routes)
 router.post("/bulk-import", bulkImportQuestions as RequestHandler);
+
+// Moodle XML import — accepts either file upload or raw XML in body
+const xmlUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 20 * 1024 * 1024 }, // 20MB Moodle XML allowed
+}).single("xml");
+router.post("/import-moodle-xml", xmlUpload as any, importMoodleXml as RequestHandler);
 
 // AI: generate explanation for a draft question (no persistence)
 router.post("/generate-explanation", aiGenerateExplanation as RequestHandler);

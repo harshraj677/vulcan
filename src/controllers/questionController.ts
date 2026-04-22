@@ -4,6 +4,7 @@ import { QuestionVersion } from "../models/QuestionVersion.js";
 import { validatePayload } from "../services/question.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
 import { generateExplanation } from "../services/geminiExplain.service.js";
+import { parseMoodleXml } from "../services/moodleXml.service.js";
 import { QUESTION_TYPES, DIFFICULTY_LEVELS, BLOOM_LEVELS } from "../constants/enums.js";
 
 // ========== #Q03: POST /api/questions ==========
@@ -712,5 +713,81 @@ export const exportQuestions = async (req: Request, res: Response): Promise<void
     res.status(400).json({ message: "Unsupported format. Use 'json' or 'gift'" });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Export failed" });
+  }
+};
+
+// ========== POST /api/questions/import-moodle-xml ==========
+// Import questions from a Moodle XML export file.
+// Accepts either raw XML string in body (applicatoin/json) or a multipart file upload.
+export const importMoodleXml = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { tenantId, bankId, folderId, dryRun } = req.body;
+    let xmlContent: string | undefined;
+
+    // Accept the XML in 3 ways: uploaded file, raw body string, or JSON body.xmlContent
+    if (req.file) {
+      xmlContent = req.file.buffer.toString("utf8");
+    } else if (typeof req.body === "string") {
+      xmlContent = req.body;
+    } else if (req.body.xmlContent) {
+      xmlContent = req.body.xmlContent;
+    }
+
+    if (!xmlContent || xmlContent.trim().length === 0) {
+      res.status(400).json({ message: "XML content required (upload 'xml' file or send xmlContent in body)" });
+      return;
+    }
+
+    const { total, parsed, skipped } = parseMoodleXml(xmlContent);
+    const results = {
+      total,
+      valid: 0,
+      invalid: skipped.length,
+      errors: skipped.map((s) => ({ index: s.index, error: s.reason })),
+      created: [] as any[],
+    };
+
+    // Validate each parsed question through our payload validator
+    const validQuestions: any[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const q = parsed[i];
+      const err = validatePayload(q.type, q.payload);
+      if (err) {
+        results.invalid++;
+        results.errors.push({ index: i, error: err });
+        continue;
+      }
+      results.valid++;
+      validQuestions.push({
+        ...q,
+        tenantId: tenantId || "default",
+        bankId: bankId || "default",
+        folderId: folderId || null,
+        isActive: true,
+        version: 1,
+        createdBy: req.account?._id,
+      });
+    }
+
+    if (dryRun === true || dryRun === "true") {
+      res.status(200).json({ message: "Dry run complete", ...results });
+      return;
+    }
+
+    if (validQuestions.length > 0) {
+      const created = await Question.insertMany(validQuestions, { ordered: false });
+      results.created = created;
+    }
+
+    res.status(201).json({
+      message: `Imported ${results.valid} questions from Moodle XML (${results.invalid} skipped/invalid)`,
+      ...results,
+    });
+  } catch (error: any) {
+    console.error("❌ Moodle XML import error:", error);
+    res.status(500).json({ message: error.message || "Moodle XML import failed" });
   }
 };
