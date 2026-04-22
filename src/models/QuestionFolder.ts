@@ -33,12 +33,12 @@ const questionFolderSchema = new Schema<IQuestionFolder>(
       default: null,
     },
     bankId: {
-      type: String,
+      type: Schema.Types.ObjectId,
       required: [true, "Bank ID is required"],
       index: true,
     },
     tenantId: {
-      type: String,
+      type: Schema.Types.ObjectId,
       required: [true, "Tenant ID is required"],
       index: true,
     },
@@ -51,7 +51,6 @@ const questionFolderSchema = new Schema<IQuestionFolder>(
     path: {
       type: String,
       required: true,
-      index: true,
     },
     depth: {
       type: Number,
