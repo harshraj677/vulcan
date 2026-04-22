@@ -490,7 +490,7 @@ export const createAdminUser = async (
     const newAdmin = new Admin({
       name,
       email,
-      role: isSuperAdmin ? "super-admin" : role,
+      role: isSuperAdmin ? undefined : role,
       isSuperAdmin: !!isSuperAdmin,
       rolePermissions,
       customPermissions: validatedCustomPermissions,
@@ -543,6 +543,12 @@ export const getAllAdmins = async (
 
     console.log(`🔍 Fetching all admins for ${requester.email}`);
 
+    // Fix corrupted role fields stored as plain strings (e.g. "super-admin") instead of ObjectIds
+    await Admin.updateMany(
+      { role: { $type: "string" } },
+      { $unset: { role: 1 } }
+    );
+
     const query: Record<string, any> = {};
 
     // ✅ Optional role filter from query param
@@ -552,9 +558,9 @@ export const getAllAdmins = async (
 
     const admins = await Admin.find(query)
       .select("-password -passwordResetToken -passwordResetExpires")
-      .populate("role", "name") // ✅ Only populate role name
+      .populate("role", "name")
       .sort({ createdAt: -1 })
-      .lean(); // Optional: return plain objects for better performance
+      .lean();
 
     console.log(`✅ Returning ${admins.length} admins`);
 
