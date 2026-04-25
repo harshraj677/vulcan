@@ -402,31 +402,36 @@ export const bulkImportQuestions = async (
 
     for (let i = 0; i < questionsData.length; i++) {
       const q = questionsData[i];
+      const type = typeof q?.type === "string" ? q.type.trim().toUpperCase() : q?.type;
+      const content = typeof q?.content === "string" ? q.content.trim() : "";
+      const subject = typeof q?.subject === "string" ? q.subject.trim() : "";
+      const topic = typeof q?.topic === "string" ? q.topic.trim() : "";
+      const difficulty = Number(q?.difficulty);
 
       // Basic field check
-      if (!q.type || !QUESTION_TYPES.includes(q.type)) {
+      if (!type || !QUESTION_TYPES.includes(type)) {
         results.invalid++;
         results.errors.push({ index: i, error: `Invalid or missing question type` });
         continue;
       }
-      if (!q.content || typeof q.content !== "string") {
+      if (!content) {
         results.invalid++;
         results.errors.push({ index: i, error: "Missing question content" });
         continue;
       }
-      if (!q.difficulty || !DIFFICULTY_LEVELS.includes(q.difficulty)) {
+      if (!DIFFICULTY_LEVELS.includes(difficulty as any)) {
         results.invalid++;
         results.errors.push({ index: i, error: "Invalid difficulty (must be 1-5)" });
         continue;
       }
-      if (!q.subject || !q.topic) {
+      if (!subject || !topic) {
         results.invalid++;
         results.errors.push({ index: i, error: "Missing subject or topic" });
         continue;
       }
 
       // Validate payload
-      const payloadError = validatePayload(q.type, q.payload);
+      const payloadError = validatePayload(type as any, q.payload);
       if (payloadError) {
         results.invalid++;
         results.errors.push({ index: i, error: payloadError });
@@ -435,16 +440,17 @@ export const bulkImportQuestions = async (
 
       results.valid++;
       validQuestions.push({
+        _rowIndex: i,
         tenantId,
         bankId,
-        type: q.type,
-        content: q.content,
+        type,
+        content,
         payload: q.payload,
-        difficulty: q.difficulty,
+        difficulty,
         bloomLevel: q.bloomLevel || null,
-        subject: q.subject,
-        topic: q.topic,
-        subtopic: q.subtopic || null,
+        subject,
+        topic,
+        subtopic: typeof q?.subtopic === "string" && q.subtopic.trim() ? q.subtopic.trim() : null,
         tags: q.tags || [],
         media: [],
         source: q.source || "JSON_IMPORT",
@@ -463,10 +469,27 @@ export const bulkImportQuestions = async (
       return;
     }
 
-    // Insert valid questions (ordered: false so one bad doc doesn't fail the rest)
+    // Insert valid questions one by one so one schema issue does not fail the whole import.
     if (validQuestions.length > 0) {
-      const created = await Question.insertMany(validQuestions, { ordered: false });
-      results.created = created;
+      const createdDocs: any[] = [];
+
+      for (let i = 0; i < validQuestions.length; i++) {
+        const { _rowIndex, ...doc } = validQuestions[i];
+
+        try {
+          const created = await Question.create(doc);
+          createdDocs.push(created);
+        } catch (err: any) {
+          results.invalid++;
+          results.valid--;
+          results.errors.push({
+            index: typeof _rowIndex === "number" ? _rowIndex : i,
+            error: err?.message || "Failed to save question",
+          });
+        }
+      }
+
+      results.created = createdDocs;
     }
 
     res.status(201).json({
