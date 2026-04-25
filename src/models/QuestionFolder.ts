@@ -3,7 +3,7 @@ import mongoose, { Schema, Document, Types } from "mongoose";
 export interface IQuestionFolder extends Document {
   name: string;
   description?: string;
-  bankId: Types.ObjectId;
+  bankId: string;
   tenantId: string;
   parentFolderId: Types.ObjectId | null;
   path: string; // materialized path e.g. "/root/physics/mechanics"
@@ -33,7 +33,7 @@ const questionFolderSchema = new Schema<IQuestionFolder>(
       default: null,
     },
     bankId: {
-      type: Schema.Types.ObjectId,
+      type: String,
       required: [true, "Bank ID is required"],
       index: true,
     },
