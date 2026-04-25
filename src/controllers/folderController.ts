@@ -7,11 +7,17 @@ import { Question } from "../models/Question.js";
 
 export const createBank = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, description, tenantId } = req.body;
+    const { name, description, tenantId, examTags, subjectAreas } = req.body;
+    if (!name?.trim()) {
+      res.status(400).json({ message: "Bank name is required" });
+      return;
+    }
     const bank = await QuestionBank.create({
-      name,
+      name: name.trim(),
       description,
       tenantId: tenantId || "default",
+      examTags: examTags || [],
+      subjectAreas: subjectAreas || [],
       createdBy: req.account?._id,
     });
     res.status(201).json({ message: "Question bank created", bank });

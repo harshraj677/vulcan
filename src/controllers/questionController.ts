@@ -355,6 +355,36 @@ export const deleteQuestion = async (
   }
 };
 
+// ========== POST /api/questions/:id/duplicate ==========
+
+export const duplicateQuestion = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const source = await Question.findById(id).lean();
+
+    if (!source) {
+      res.status(404).json({ message: "Question not found" });
+      return;
+    }
+
+    const { _id, createdAt, updatedAt, idNumber, editHistory, contentHash, ...rest } = source as any;
+
+    const duplicate = await Question.create({
+      ...rest,
+      content: `[Copy] ${rest.content ?? ""}`,
+      status: "draft",
+      createdBy: req.account?._id,
+    });
+
+    res.status(201).json({ message: "Question duplicated", question: duplicate });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to duplicate question" });
+  }
+};
+
 // ========== GET /api/questions/:id/versions ==========
 
 export const getQuestionVersions = async (

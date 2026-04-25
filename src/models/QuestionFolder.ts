@@ -4,7 +4,7 @@ export interface IQuestionFolder extends Document {
   name: string;
   description?: string;
   bankId: Types.ObjectId;
-  tenantId: Types.ObjectId;
+  tenantId: string;
   parentFolderId: Types.ObjectId | null;
   path: string; // materialized path e.g. "/root/physics/mechanics"
   depth: number; // nesting level (0 = root folder)
@@ -38,7 +38,7 @@ const questionFolderSchema = new Schema<IQuestionFolder>(
       index: true,
     },
     tenantId: {
-      type: Schema.Types.ObjectId,
+      type: String,
       required: [true, "Tenant ID is required"],
       index: true,
     },

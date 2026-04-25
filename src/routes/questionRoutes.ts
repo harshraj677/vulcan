@@ -8,6 +8,7 @@ import {
   getQuestionById,
   updateQuestion,
   deleteQuestion,
+  duplicateQuestion,
   getQuestionVersions,
   bulkImportQuestions,
   aiGenerateExplanation,
@@ -72,5 +73,8 @@ router.delete("/:id", deleteQuestion as RequestHandler);
 
 // Version history
 router.get("/:id/versions", getQuestionVersions as RequestHandler);
+
+// Duplicate
+router.post("/:id/duplicate", duplicateQuestion as RequestHandler);
 
 export default router;
