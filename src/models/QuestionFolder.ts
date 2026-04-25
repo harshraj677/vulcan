@@ -3,8 +3,8 @@ import mongoose, { Schema, Document, Types } from "mongoose";
 export interface IQuestionFolder extends Document {
   name: string;
   description?: string;
-  bankId: string;
-  tenantId: string;
+  bankId: Types.ObjectId;
+  tenantId: Types.ObjectId;
   parentFolderId: Types.ObjectId | null;
   path: string; // materialized path e.g. "/root/physics/mechanics"
   depth: number; // nesting level (0 = root folder)
@@ -33,12 +33,12 @@ const questionFolderSchema = new Schema<IQuestionFolder>(
       default: null,
     },
     bankId: {
-      type: String,
+      type: Schema.Types.ObjectId,
       required: [true, "Bank ID is required"],
       index: true,
     },
     tenantId: {
-      type: String,
+      type: Schema.Types.ObjectId,
       required: [true, "Tenant ID is required"],
       index: true,
     },
