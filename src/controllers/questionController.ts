@@ -397,36 +397,42 @@ export const bulkImportQuestions = async (
       errors: [] as { index: number; error: string }[],
       created: [] as any[],
     };
+    const INSERT_CHUNK_SIZE = 200;
 
     const validQuestions: any[] = [];
 
     for (let i = 0; i < questionsData.length; i++) {
       const q = questionsData[i];
+      const type = typeof q?.type === "string" ? q.type.trim().toUpperCase() : q?.type;
+      const content = typeof q?.content === "string" ? q.content.trim() : "";
+      const subject = typeof q?.subject === "string" ? q.subject.trim() : "";
+      const topic = typeof q?.topic === "string" ? q.topic.trim() : "";
+      const difficulty = Number(q?.difficulty);
 
       // Basic field check
-      if (!q.type || !QUESTION_TYPES.includes(q.type)) {
+      if (!type || !QUESTION_TYPES.includes(type)) {
         results.invalid++;
         results.errors.push({ index: i, error: `Invalid or missing question type` });
         continue;
       }
-      if (!q.content || typeof q.content !== "string") {
+      if (!content) {
         results.invalid++;
         results.errors.push({ index: i, error: "Missing question content" });
         continue;
       }
-      if (!q.difficulty || !DIFFICULTY_LEVELS.includes(q.difficulty)) {
+      if (!DIFFICULTY_LEVELS.includes(difficulty as any)) {
         results.invalid++;
         results.errors.push({ index: i, error: "Invalid difficulty (must be 1-5)" });
         continue;
       }
-      if (!q.subject || !q.topic) {
+      if (!subject || !topic) {
         results.invalid++;
         results.errors.push({ index: i, error: "Missing subject or topic" });
         continue;
       }
 
       // Validate payload
-      const payloadError = validatePayload(q.type, q.payload);
+      const payloadError = validatePayload(type as any, q.payload);
       if (payloadError) {
         results.invalid++;
         results.errors.push({ index: i, error: payloadError });
@@ -435,16 +441,17 @@ export const bulkImportQuestions = async (
 
       results.valid++;
       validQuestions.push({
+        _rowIndex: i,
         tenantId,
         bankId,
-        type: q.type,
-        content: q.content,
+        type,
+        content,
         payload: q.payload,
-        difficulty: q.difficulty,
+        difficulty,
         bloomLevel: q.bloomLevel || null,
-        subject: q.subject,
-        topic: q.topic,
-        subtopic: q.subtopic || null,
+        subject,
+        topic,
+        subtopic: typeof q?.subtopic === "string" && q.subtopic.trim() ? q.subtopic.trim() : null,
         tags: q.tags || [],
         media: [],
         source: q.source || "JSON_IMPORT",
@@ -463,10 +470,75 @@ export const bulkImportQuestions = async (
       return;
     }
 
-    // Insert valid questions (ordered: false so one bad doc doesn't fail the rest)
+    // Insert valid questions in chunks for better performance while preserving partial success behavior.
     if (validQuestions.length > 0) {
-      const created = await Question.insertMany(validQuestions, { ordered: false });
-      results.created = created;
+      for (let start = 0; start < validQuestions.length; start += INSERT_CHUNK_SIZE) {
+        const chunk = validQuestions.slice(start, start + INSERT_CHUNK_SIZE);
+        const docs = chunk.map(({ _rowIndex, ...doc }) => doc);
+
+        try {
+          const created = await Question.insertMany(docs, { ordered: false });
+          results.created.push(...created);
+        } catch (err: any) {
+          const insertedDocs = Array.isArray(err?.insertedDocs) ? err.insertedDocs : [];
+          if (insertedDocs.length > 0) {
+            results.created.push(...insertedDocs);
+          }
+
+          const failedInChunk = new Set<number>();
+
+          if (Array.isArray(err?.writeErrors)) {
+            for (const writeError of err.writeErrors) {
+              const chunkIndex = Number(writeError?.index);
+              if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= chunk.length || failedInChunk.has(chunkIndex)) {
+                continue;
+              }
+
+              failedInChunk.add(chunkIndex);
+              results.invalid++;
+              results.valid--;
+              results.errors.push({
+                index: chunk[chunkIndex]._rowIndex,
+                error: writeError?.errmsg || writeError?.message || "Failed to save question",
+              });
+            }
+          }
+
+          if (err?.errors && typeof err.errors === "object") {
+            for (const [key, value] of Object.entries(err.errors)) {
+              const chunkIndex = Number(key);
+              if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= chunk.length || failedInChunk.has(chunkIndex)) {
+                continue;
+              }
+
+              failedInChunk.add(chunkIndex);
+              results.invalid++;
+              results.valid--;
+              results.errors.push({
+                index: chunk[chunkIndex]._rowIndex,
+                error: (value as any)?.message || "Failed to save question",
+              });
+            }
+          }
+
+          // If some failures were not index-addressable from the driver error, fill them generically.
+          const expectedFailed = Math.max(0, chunk.length - insertedDocs.length);
+          let missingFailures = Math.max(0, expectedFailed - failedInChunk.size);
+          if (missingFailures > 0) {
+            for (let i = 0; i < chunk.length && missingFailures > 0; i++) {
+              if (failedInChunk.has(i)) continue;
+              failedInChunk.add(i);
+              missingFailures--;
+              results.invalid++;
+              results.valid--;
+              results.errors.push({
+                index: chunk[i]._rowIndex,
+                error: err?.message || "Failed to save question",
+              });
+            }
+          }
+        }
+      }
     }
 
     res.status(201).json({
