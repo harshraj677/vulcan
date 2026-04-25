@@ -3,7 +3,9 @@ import mongoose, { Schema, Document, Types } from "mongoose";
 export interface IQuestionBank extends Document {
   name: string;
   description?: string;
-  tenantId: Types.ObjectId;
+  tenantId: string;
+  examTags: string[];
+  subjectAreas: string[];
   isShared: boolean;
   createdBy: Types.ObjectId;
   createdAt: Date;
@@ -26,6 +28,14 @@ const questionBankSchema = new Schema<IQuestionBank>(
       type: String,
       required: [true, "Tenant ID is required"],
       index: true,
+    },
+    examTags: {
+      type: [String],
+      default: [],
+    },
+    subjectAreas: {
+      type: [String],
+      default: [],
     },
     isShared: {
       type: Boolean,
