@@ -7,6 +7,8 @@ export interface IQuestionBank extends Document {
   examTags: string[];
   subjectAreas: string[];
   isShared: boolean;
+  color?: string;
+  icon?: string;
   createdBy: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -40,6 +42,14 @@ const questionBankSchema = new Schema<IQuestionBank>(
     isShared: {
       type: Boolean,
       default: false,
+    },
+    color: {
+      type: String,
+      default: null,
+    },
+    icon: {
+      type: String,
+      default: null,
     },
     createdBy: {
       type: Schema.Types.ObjectId,

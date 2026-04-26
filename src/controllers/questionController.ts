@@ -4,6 +4,7 @@ import { QuestionVersion } from "../models/QuestionVersion.js";
 import { validatePayload } from "../services/question.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
 import { generateExplanation } from "../services/geminiExplain.service.js";
+import { parseMoodleXml } from "../services/moodleXml.service.js";
 import { QUESTION_TYPES, DIFFICULTY_LEVELS, BLOOM_LEVELS } from "../constants/enums.js";
 
 // ========== #Q03: POST /api/questions ==========
@@ -303,6 +304,7 @@ export const updateQuestion = async (
     const allowedFields = [
       "type", "content", "payload", "difficulty", "bloomLevel",
       "subject", "topic", "subtopic", "tags", "isActive",
+      "folderId", // allow moving questions between folders
       // Moodle-inspired
       "defaultMark", "penalty", "hints",
       "generalFeedback", "correctFeedback", "incorrectFeedback", "partiallyCorrectFeedback",
@@ -352,36 +354,6 @@ export const deleteQuestion = async (
   } catch (error: any) {
     console.error("❌ Error deleting question:", error);
     res.status(500).json({ message: error.message || "Failed to delete question" });
-  }
-};
-
-// ========== POST /api/questions/:id/duplicate ==========
-
-export const duplicateQuestion = async (
-  req: Request,
-  res: Response
-): Promise<void> => {
-  try {
-    const { id } = req.params;
-    const source = await Question.findById(id).lean();
-
-    if (!source) {
-      res.status(404).json({ message: "Question not found" });
-      return;
-    }
-
-    const { _id, createdAt, updatedAt, idNumber, editHistory, contentHash, ...rest } = source as any;
-
-    const duplicate = await Question.create({
-      ...rest,
-      content: `[Copy] ${rest.content ?? ""}`,
-      status: "draft",
-      createdBy: req.account?._id,
-    });
-
-    res.status(201).json({ message: "Question duplicated", question: duplicate });
-  } catch (error: any) {
-    res.status(500).json({ message: error.message || "Failed to duplicate question" });
   }
 };
 
@@ -615,5 +587,296 @@ export const aiGenerateExplanation = async (
   } catch (error: any) {
     console.error("❌ AI explanation error:", error);
     res.status(500).json({ message: error.message || "Failed to generate explanation" });
+  }
+};
+
+// ========== POST /api/questions/:id/duplicate ==========
+// Moodle-style: clone a question, append "(copy)" to idNumber
+export const duplicateQuestion = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const original = await Question.findById(id).lean();
+    if (!original) {
+      res.status(404).json({ message: "Question not found" });
+      return;
+    }
+
+    const { _id, createdAt, updatedAt, __v, ...rest } = original as any;
+    const duplicated = await Question.create({
+      ...rest,
+      idNumber: original.idNumber ? `${original.idNumber}-COPY` : null,
+      version: 1,
+      status: "draft",
+      createdBy: req.account?._id,
+      updatedBy: null,
+    });
+
+    res.status(201).json({ message: "Question duplicated", question: duplicated });
+  } catch (error: any) {
+    console.error("❌ Duplicate error:", error);
+    res.status(500).json({ message: error.message || "Failed to duplicate" });
+  }
+};
+
+// ========== POST /api/questions/bulk-delete ==========
+export const bulkDelete = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { ids, permanent } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      res.status(400).json({ message: "ids array is required" });
+      return;
+    }
+
+    if (permanent === true) {
+      const result = await Question.deleteMany({ _id: { $in: ids } });
+      res.status(200).json({ message: `Permanently deleted ${result.deletedCount}`, count: result.deletedCount });
+    } else {
+      const result = await Question.updateMany({ _id: { $in: ids } }, { isActive: false });
+      res.status(200).json({ message: `Archived ${result.modifiedCount}`, count: result.modifiedCount });
+    }
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Bulk delete failed" });
+  }
+};
+
+// ========== POST /api/questions/bulk-move ==========
+// Move multiple questions to a different folder
+export const bulkMove = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { ids, folderId } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      res.status(400).json({ message: "ids array is required" });
+      return;
+    }
+
+    const result = await Question.updateMany(
+      { _id: { $in: ids } },
+      { folderId: folderId || null, updatedBy: req.account?._id }
+    );
+    res.status(200).json({ message: `Moved ${result.modifiedCount} questions`, count: result.modifiedCount });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Bulk move failed" });
+  }
+};
+
+// ========== POST /api/questions/bulk-status ==========
+// Change status of many questions (draft/ready/hidden)
+export const bulkStatus = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { ids, status } = req.body;
+    if (!Array.isArray(ids) || !["draft", "ready", "hidden"].includes(status)) {
+      res.status(400).json({ message: "ids array + valid status required" });
+      return;
+    }
+    const result = await Question.updateMany(
+      { _id: { $in: ids } },
+      { status, updatedBy: req.account?._id }
+    );
+    res.status(200).json({ message: `Updated ${result.modifiedCount}`, count: result.modifiedCount });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Bulk status update failed" });
+  }
+};
+
+// ========== GET /api/questions/tags ==========
+// List all unique tags used across questions (for tag cloud / autocomplete)
+export const listTags = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { tenantId } = req.query;
+    const filter: any = { isActive: true };
+    if (tenantId) filter.tenantId = tenantId;
+
+    const tags = await Question.aggregate([
+      { $match: filter },
+      { $unwind: "$tags" },
+      { $group: { _id: "$tags", count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+      { $project: { name: "$_id", count: 1, _id: 0 } },
+    ]);
+
+    res.status(200).json({ tags });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to list tags" });
+  }
+};
+
+// ========== POST /api/questions/tags/rename ==========
+// Rename a tag everywhere (e.g. "maths" → "Mathematics")
+export const renameTag = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { oldName, newName } = req.body;
+    if (!oldName || !newName) {
+      res.status(400).json({ message: "oldName and newName required" });
+      return;
+    }
+    if (oldName === newName) {
+      res.status(200).json({ message: "Old and new names are the same — no change" });
+      return;
+    }
+
+    // Single aggregation-pipeline update: replace `oldName` with `newName` in each tags
+    // array, then dedupe with $setUnion. Affects only docs that actually have oldName.
+    // (Replaces the previous 4-query sequence which also had a bug touching ALL docs.)
+    const result = await Question.updateMany(
+      { tags: oldName },
+      [
+        {
+          $set: {
+            tags: {
+              $setUnion: [
+                {
+                  $map: {
+                    input: "$tags",
+                    as: "t",
+                    in: { $cond: [{ $eq: ["$$t", oldName] }, newName, "$$t"] },
+                  },
+                },
+                [],
+              ],
+            },
+          },
+        },
+      ]
+    );
+
+    res.status(200).json({
+      message: `Renamed tag "${oldName}" to "${newName}"`,
+      modified: result.modifiedCount,
+    });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Rename failed" });
+  }
+};
+
+// ========== GET /api/questions/export ==========
+// Export questions as JSON (or Moodle GIFT format in future)
+export const exportQuestions = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { folderId, bankId, format = "json", ids } = req.query;
+    const filter: any = { isActive: true };
+    if (ids) filter._id = { $in: (ids as string).split(",") };
+    if (folderId) filter.folderId = folderId;
+    if (bankId) filter.bankId = bankId;
+
+    const questions = await Question.find(filter).lean();
+
+    if (format === "json") {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Content-Disposition", `attachment; filename=questions-${Date.now()}.json`);
+      res.status(200).send(JSON.stringify(questions, null, 2));
+      return;
+    }
+
+    // Moodle GIFT format (simple subset — MCQ, TrueFalse, Short Answer, Numerical)
+    if (format === "gift") {
+      const lines: string[] = [];
+      for (const q of questions) {
+        const title = q.idNumber ? `::${q.idNumber}::` : "";
+        const stem = (q.content || "").replace(/<[^>]*>/g, "").replace(/[\n\r]/g, " ").trim();
+        if (q.type === "MCQ" || q.type === "MSQ") {
+          const opts = (q.payload as any).options || [];
+          const body = opts
+            .map((o: any) => `${o.isCorrect ? "=" : "~"}${o.text}`)
+            .join(" ");
+          lines.push(`${title}${stem} {${body}}`);
+        } else if (q.type === "TRUE_FALSE") {
+          lines.push(`${title}${stem} {${(q.payload as any).correctAnswer ? "T" : "F"}}`);
+        } else if (q.type === "NUMERICAL") {
+          const p: any = q.payload;
+          lines.push(`${title}${stem} {#${p.correctValue}:${p.tolerance || 0}}`);
+        } else if (q.type === "SHORT_ANSWER") {
+          const answers = ((q.payload as any).keywords || []).map((k: string) => `=${k}`).join(" ");
+          lines.push(`${title}${stem} {${answers}}`);
+        }
+        lines.push("");
+      }
+      res.setHeader("Content-Type", "text/plain");
+      res.setHeader("Content-Disposition", `attachment; filename=questions-${Date.now()}.gift`);
+      res.status(200).send(lines.join("\n"));
+      return;
+    }
+
+    res.status(400).json({ message: "Unsupported format. Use 'json' or 'gift'" });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Export failed" });
+  }
+};
+
+// ========== POST /api/questions/import-moodle-xml ==========
+// Import questions from a Moodle XML export file.
+// Accepts either raw XML string in body (applicatoin/json) or a multipart file upload.
+export const importMoodleXml = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { tenantId, bankId, folderId, dryRun } = req.body;
+    let xmlContent: string | undefined;
+
+    // Accept the XML in 3 ways: uploaded file, raw body string, or JSON body.xmlContent
+    if (req.file) {
+      xmlContent = req.file.buffer.toString("utf8");
+    } else if (typeof req.body === "string") {
+      xmlContent = req.body;
+    } else if (req.body.xmlContent) {
+      xmlContent = req.body.xmlContent;
+    }
+
+    if (!xmlContent || xmlContent.trim().length === 0) {
+      res.status(400).json({ message: "XML content required (upload 'xml' file or send xmlContent in body)" });
+      return;
+    }
+
+    const { total, parsed, skipped } = parseMoodleXml(xmlContent);
+    const results = {
+      total,
+      valid: 0,
+      invalid: skipped.length,
+      errors: skipped.map((s) => ({ index: s.index, error: s.reason })),
+      created: [] as any[],
+    };
+
+    // Validate each parsed question through our payload validator
+    const validQuestions: any[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const q = parsed[i];
+      const err = validatePayload(q.type, q.payload);
+      if (err) {
+        results.invalid++;
+        results.errors.push({ index: i, error: err });
+        continue;
+      }
+      results.valid++;
+      validQuestions.push({
+        ...q,
+        tenantId: tenantId || "default",
+        bankId: bankId || "default",
+        folderId: folderId || null,
+        isActive: true,
+        version: 1,
+        createdBy: req.account?._id,
+      });
+    }
+
+    if (dryRun === true || dryRun === "true") {
+      res.status(200).json({ message: "Dry run complete", ...results });
+      return;
+    }
+
+    if (validQuestions.length > 0) {
+      const created = await Question.insertMany(validQuestions, { ordered: false });
+      results.created = created;
+    }
+
+    res.status(201).json({
+      message: `Imported ${results.valid} questions from Moodle XML (${results.invalid} skipped/invalid)`,
+      ...results,
+    });
+  } catch (error: any) {
+    console.error("❌ Moodle XML import error:", error);
+    res.status(500).json({ message: error.message || "Moodle XML import failed" });
   }
 };
