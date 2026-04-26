@@ -4,6 +4,7 @@ import type { RequestHandler } from "express";
 import {
   createBank,
   getBanks,
+  updateBank,
   deleteBank,
   createFolder,
   getFolders,
@@ -27,6 +28,7 @@ router.use(requireAdmin() as RequestHandler);
 // Question Banks
 router.post("/banks", createBank as RequestHandler);
 router.get("/banks", getBanks as RequestHandler);
+router.put("/banks/:id", updateBank as RequestHandler);
 router.delete("/banks/:id", deleteBank as RequestHandler);
 
 // Folders

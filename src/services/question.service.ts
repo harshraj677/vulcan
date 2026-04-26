@@ -311,7 +311,7 @@ function validateCaseStudy(payload: Record<string, any>): string | null {
   // Sub-questions can use these types (no nested CASE_STUDY allowed)
   const allowedSubTypes = [
     "MCQ", "MSQ", "FILL_BLANK", "TRUE_FALSE", "NUMERICAL",
-    "MATCH", "ORDER", "SHORT_ANSWER", "ESSAY", "NUMERICAL", "MATH_EXPRESSION",
+    "MATCH", "ORDER", "SHORT_ANSWER", "ESSAY", "MATH_EXPRESSION",
   ];
 
   for (let i = 0; i < subQuestions.length; i++) {

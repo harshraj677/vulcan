@@ -304,6 +304,7 @@ export const updateQuestion = async (
     const allowedFields = [
       "type", "content", "payload", "difficulty", "bloomLevel",
       "subject", "topic", "subtopic", "tags", "isActive",
+      "folderId", // allow moving questions between folders
       // Moodle-inspired
       "defaultMark", "penalty", "hints",
       "generalFeedback", "correctFeedback", "incorrectFeedback", "partiallyCorrectFeedback",
@@ -639,24 +640,40 @@ export const renameTag = async (req: Request, res: Response): Promise<void> => {
       res.status(400).json({ message: "oldName and newName required" });
       return;
     }
-    // Use $set + $addToSet trick: pull old, push new
-    await Question.updateMany(
-      { tags: oldName },
-      { $pull: { tags: oldName } }
-    );
-    await Question.updateMany(
-      { tags: { $nin: [newName] } }, // avoid duplicates if question had both
-      { $push: { tags: newName } },
-      { strict: false }
-    );
-    // Simpler: re-run tags array normalization
-    await Question.updateMany(
-      { tags: oldName },
-      { $addToSet: { tags: newName } }
-    );
-    await Question.updateMany({}, { $pull: { tags: oldName } });
+    if (oldName === newName) {
+      res.status(200).json({ message: "Old and new names are the same — no change" });
+      return;
+    }
 
-    res.status(200).json({ message: `Renamed tag "${oldName}" to "${newName}"` });
+    // Single aggregation-pipeline update: replace `oldName` with `newName` in each tags
+    // array, then dedupe with $setUnion. Affects only docs that actually have oldName.
+    // (Replaces the previous 4-query sequence which also had a bug touching ALL docs.)
+    const result = await Question.updateMany(
+      { tags: oldName },
+      [
+        {
+          $set: {
+            tags: {
+              $setUnion: [
+                {
+                  $map: {
+                    input: "$tags",
+                    as: "t",
+                    in: { $cond: [{ $eq: ["$$t", oldName] }, newName, "$$t"] },
+                  },
+                },
+                [],
+              ],
+            },
+          },
+        },
+      ]
+    );
+
+    res.status(200).json({
+      message: `Renamed tag "${oldName}" to "${newName}"`,
+      modified: result.modifiedCount,
+    });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Rename failed" });
   }

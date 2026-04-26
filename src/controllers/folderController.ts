@@ -3,6 +3,11 @@ import { QuestionBank } from "../models/QuestionBank.js";
 import { QuestionFolder } from "../models/QuestionFolder.js";
 import { Question } from "../models/Question.js";
 
+// Escape user-controlled string for safe use inside a regex literal.
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // ==================== QUESTION BANKS ====================
 
 export const createBank = async (req: Request, res: Response): Promise<void> => {
@@ -31,9 +36,54 @@ export const getBanks = async (req: Request, res: Response): Promise<void> => {
       .populate("createdBy", "name email")
       .lean();
 
-    res.status(200).json({ banks });
+    // Compute counts per bank in 2 aggregations (vs N+1 per-bank queries)
+    const bankIds = banks.map((b) => b._id.toString());
+    const [folderCounts, questionCounts] = await Promise.all([
+      QuestionFolder.aggregate([
+        { $match: { bankId: { $in: bankIds }, isActive: true } },
+        { $group: { _id: "$bankId", count: { $sum: 1 } } },
+      ]),
+      Question.aggregate([
+        { $match: { bankId: { $in: bankIds }, isActive: true } },
+        { $group: { _id: "$bankId", count: { $sum: 1 } } },
+      ]),
+    ]);
+    const folderCountMap = new Map(folderCounts.map((f: any) => [String(f._id), f.count]));
+    const questionCountMap = new Map(questionCounts.map((q: any) => [String(q._id), q.count]));
+
+    const enriched = banks.map((b) => ({
+      ...b,
+      folderCount: folderCountMap.get(b._id.toString()) || 0,
+      questionCount: questionCountMap.get(b._id.toString()) || 0,
+    }));
+
+    res.status(200).json({ banks: enriched });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to fetch banks" });
+  }
+};
+
+// Update bank metadata (name, description, color, icon)
+export const updateBank = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { name, description, color, icon } = req.body;
+
+    const bank = await QuestionBank.findById(id);
+    if (!bank) {
+      res.status(404).json({ message: "Bank not found" });
+      return;
+    }
+
+    if (name !== undefined) bank.name = name;
+    if (description !== undefined) bank.description = description;
+    if (color !== undefined) bank.color = color;
+    if (icon !== undefined) bank.icon = icon;
+
+    await bank.save();
+    res.status(200).json({ message: "Bank updated", bank });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to update bank" });
   }
 };
 
@@ -61,6 +111,14 @@ export const createFolder = async (req: Request, res: Response): Promise<void> =
       const parent = await QuestionFolder.findById(parentFolderId);
       if (!parent) {
         res.status(404).json({ message: "Parent folder not found" });
+        return;
+      }
+      // Bug-fix: enforce that parent folder belongs to the same bank
+      // (prevents creating a folder whose path doesn't match its bank)
+      if (String(parent.bankId) !== String(bankId)) {
+        res.status(400).json({
+          message: "Parent folder belongs to a different bank",
+        });
         return;
       }
       path = `${parent.path}/${name.toLowerCase().replace(/\s+/g, "-")}`;
@@ -116,7 +174,7 @@ export const getFolders = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
-// Get full folder tree for a bank
+// Get full folder tree for a bank — includes per-folder direct + total descendant question counts
 export const getFolderTree = async (req: Request, res: Response): Promise<void> => {
   try {
     const { bankId } = req.params;
@@ -125,12 +183,28 @@ export const getFolderTree = async (req: Request, res: Response): Promise<void> 
       .sort({ depth: 1, sortOrder: 1, name: 1 })
       .lean();
 
+    // Aggregate question counts per folderId in one query (much faster than per-folder)
+    const folderIds = allFolders.map((f) => f._id);
+    const counts = await Question.aggregate([
+      { $match: { folderId: { $in: folderIds }, isActive: true } },
+      { $group: { _id: "$folderId", count: { $sum: 1 } } },
+    ]);
+    const directCountMap = new Map<string, number>();
+    for (const c of counts) {
+      directCountMap.set(c._id.toString(), c.count);
+    }
+
     // Build tree structure
     const folderMap = new Map<string, any>();
     const tree: any[] = [];
 
     for (const folder of allFolders) {
-      const node = { ...folder, children: [], questions: [] };
+      const node = {
+        ...folder,
+        children: [] as any[],
+        directQuestionCount: directCountMap.get(folder._id.toString()) || 0,
+        totalQuestionCount: 0, // computed below recursively
+      };
       folderMap.set(folder._id.toString(), node);
     }
 
@@ -143,6 +217,17 @@ export const getFolderTree = async (req: Request, res: Response): Promise<void> 
         tree.push(node);
       }
     }
+
+    // Walk tree bottom-up to compute totalQuestionCount (direct + all descendants)
+    const computeTotals = (node: any): number => {
+      let total = node.directQuestionCount;
+      for (const child of node.children) {
+        total += computeTotals(child);
+      }
+      node.totalQuestionCount = total;
+      return total;
+    };
+    tree.forEach(computeTotals);
 
     res.status(200).json({ tree });
   } catch (error: any) {
@@ -212,8 +297,9 @@ export const getFolderAllQuestions = async (req: Request, res: Response): Promis
     }
 
     // Find this folder + all descendant folders using path prefix
+    // (escapeRegex prevents user-controlled folder names from breaking the query)
     const allFolders = await QuestionFolder.find({
-      path: { $regex: `^${folder.path}` },
+      path: { $regex: `^${escapeRegex(folder.path)}` },
       isActive: true,
     }).select("_id").lean();
 
@@ -229,7 +315,12 @@ export const getFolderAllQuestions = async (req: Request, res: Response): Promis
 
     // Shuffle if requested (for exam delivery)
     if (shuffle === "true") {
-      questions = questions.sort(() => Math.random() - 0.5);
+      // Fisher-Yates shuffle (uniform distribution).
+      // sort() with a random comparator is biased and was a bug.
+      for (let i = questions.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [questions[i], questions[j]] = [questions[j], questions[i]];
+      }
     }
 
     res.status(200).json({
@@ -280,32 +371,39 @@ export const moveFolder = async (req: Request, res: Response): Promise<void> => 
       return;
     }
 
-    // Prevent circular references (can't move a folder into itself or its descendants)
+    // Snapshot old values BEFORE any mutation so depth delta is correct
+    const oldPath = folder.path;
+    const oldDepth = folder.depth;
+
+    // Resolve new parent (single fetch, reused below)
+    let newParent: any = null;
     if (newParentId) {
-      const newParent = await QuestionFolder.findById(newParentId);
+      newParent = await QuestionFolder.findById(newParentId);
       if (!newParent) {
         res.status(404).json({ message: "New parent not found" });
         return;
       }
-      if (newParent.path.startsWith(folder.path)) {
-        res.status(400).json({ message: "Cannot move folder into its own descendant" });
+      // Bug-fix: was checking new parent path starts with folder path (wrong direction).
+      // Correct check: forbid moving a folder into itself or any of its descendants.
+      if (newParent._id.toString() === folder._id.toString()) {
+        res.status(400).json({ message: "Cannot move folder into itself" });
+        return;
+      }
+      if ((newParent.path as string).startsWith(`${oldPath}/`)) {
+        res.status(400).json({ message: "Cannot move folder into one of its own descendants" });
+        return;
+      }
+      // Also enforce: parent must be in the same bank
+      if (String(newParent.bankId) !== String(folder.bankId)) {
+        res.status(400).json({ message: "Cannot move folder across banks" });
         return;
       }
     }
 
     // Compute new path + depth
-    const oldPath = folder.path;
-    let newPath: string;
-    let newDepth: number;
-
-    if (newParentId) {
-      const parent = await QuestionFolder.findById(newParentId);
-      newPath = `${parent!.path}/${folder.name.toLowerCase().replace(/\s+/g, "-")}`;
-      newDepth = parent!.depth + 1;
-    } else {
-      newPath = `/${folder.name.toLowerCase().replace(/\s+/g, "-")}`;
-      newDepth = 0;
-    }
+    const newDepth = newParent ? newParent.depth + 1 : 0;
+    const slug = folder.name.toLowerCase().replace(/\s+/g, "-");
+    const newPath = newParent ? `${newParent.path}/${slug}` : `/${slug}`;
 
     // Update this folder
     folder.parentFolderId = (newParentId || null) as any;
@@ -313,14 +411,27 @@ export const moveFolder = async (req: Request, res: Response): Promise<void> => 
     folder.depth = newDepth;
     await folder.save();
 
-    // Update all descendants' paths (replace old path prefix with new)
+    // Update all descendants' paths + depths via a single bulk write (vs N+1 per-doc save)
     if (oldPath !== newPath) {
-      const depthDelta = newDepth - folder.depth;
-      const descendants = await QuestionFolder.find({ path: { $regex: `^${oldPath}/` } });
-      for (const d of descendants) {
-        d.path = d.path.replace(oldPath, newPath);
-        d.depth = d.depth + depthDelta;
-        await d.save();
+      const depthDelta = newDepth - oldDepth;
+      const descendants = await QuestionFolder.find(
+        { path: { $regex: `^${escapeRegex(oldPath)}/` } },
+        { _id: 1, path: 1, depth: 1 }
+      ).lean();
+
+      if (descendants.length > 0) {
+        const ops = descendants.map((d) => ({
+          updateOne: {
+            filter: { _id: d._id },
+            update: {
+              $set: {
+                path: newPath + d.path.substring(oldPath.length),
+                depth: d.depth + depthDelta,
+              },
+            },
+          },
+        }));
+        await QuestionFolder.bulkWrite(ops);
       }
     }
 
@@ -343,7 +454,7 @@ export const deleteFolder = async (req: Request, res: Response): Promise<void> =
 
     // Soft delete this folder and all descendants
     await QuestionFolder.updateMany(
-      { path: { $regex: `^${folder.path}` } },
+      { path: { $regex: `^${escapeRegex(folder.path)}` } },
       { isActive: false }
     );
 
