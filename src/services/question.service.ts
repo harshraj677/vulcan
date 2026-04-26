@@ -293,7 +293,9 @@ function validateShortAnswer(payload: Record<string, any>): string | null {
   return null;
 }
 
-// --- CASE_STUDY: passage + sub-questions ---
+// --- CASE_STUDY: passage + multiple typed sub-questions ---
+// Each sub-question is a full question (type + content + payload + optional defaultMark/explanation).
+// We validate each sub-question's payload using the same validatePayload recursively.
 
 function validateCaseStudy(payload: Record<string, any>): string | null {
   const { passage, subQuestions } = payload;
@@ -306,13 +308,27 @@ function validateCaseStudy(payload: Record<string, any>): string | null {
     return "CASE_STUDY must have at least 1 sub-question";
   }
 
+  // Sub-questions can use these types (no nested CASE_STUDY allowed)
+  const allowedSubTypes = [
+    "MCQ", "MSQ", "FILL_BLANK", "TRUE_FALSE", "NUMERICAL",
+    "MATCH", "ORDER", "SHORT_ANSWER", "ESSAY", "NUMERICAL", "MATH_EXPRESSION",
+  ];
+
   for (let i = 0; i < subQuestions.length; i++) {
     const sq = subQuestions[i];
     if (!sq.content || typeof sq.content !== "string") {
-      return `Sub-question ${i + 1} must have a 'content' string`;
+      return `Sub-question ${i + 1}: missing 'content' string`;
     }
-    if (!sq.type || typeof sq.type !== "string") {
-      return `Sub-question ${i + 1} must have a 'type' string`;
+    if (!sq.type || !allowedSubTypes.includes(sq.type)) {
+      return `Sub-question ${i + 1}: invalid type "${sq.type}". Allowed: ${allowedSubTypes.join(", ")}`;
+    }
+    if (!sq.payload || typeof sq.payload !== "object") {
+      return `Sub-question ${i + 1}: missing 'payload' object`;
+    }
+    // Recursively validate the sub-question's payload using the same validators
+    const err = validatePayload(sq.type, sq.payload);
+    if (err) {
+      return `Sub-question ${i + 1} (${sq.type}): ${err}`;
     }
   }
 
