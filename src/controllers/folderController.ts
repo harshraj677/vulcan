@@ -319,7 +319,9 @@ export const getFolderAllQuestions = async (req: Request, res: Response): Promis
       // sort() with a random comparator is biased and was a bug.
       for (let i = questions.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
-        [questions[i], questions[j]] = [questions[j], questions[i]];
+        const tmp = questions[i]!;
+        questions[i] = questions[j]!;
+        questions[j] = tmp;
       }
     }
 
@@ -385,7 +387,7 @@ export const moveFolder = async (req: Request, res: Response): Promise<void> => 
       }
       // Bug-fix: was checking new parent path starts with folder path (wrong direction).
       // Correct check: forbid moving a folder into itself or any of its descendants.
-      if (newParent._id.toString() === folder._id.toString()) {
+      if (String(newParent._id) === String(folder._id)) {
         res.status(400).json({ message: "Cannot move folder into itself" });
         return;
       }
