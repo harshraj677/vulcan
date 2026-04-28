@@ -79,6 +79,11 @@ export const QUESTION_TYPES = [
   // Cloze test — passage with {{1}}, {{2}} markers; per-blank answers
   // and optional dropdown choices.
   "CLOZE_TEST",
+  // Read code, predict the output. CS / GATE / ISC staple.
+  "CODE_TRACING",
+  // Two-column geometry / math proof. Statement + Reason per step,
+  // some hidden, some scaffolding.
+  "PROOF",
 ] as const;
 
 export type QuestionType = (typeof QUESTION_TYPES)[number];

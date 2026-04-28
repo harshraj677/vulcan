@@ -55,9 +55,50 @@ export function validatePayload(
       return validateLabelDiagram(payload);
     case "CLOZE_TEST":
       return validateClozeTest(payload);
+    case "CODE_TRACING":
+      return validateCodeTracing(payload);
+    case "PROOF":
+      return validateProof(payload);
     default:
       return `Unknown question type: ${type}`;
   }
+}
+
+// --- CODE_TRACING: snippet + expected output, optional grading flags ---
+function validateCodeTracing(payload: Record<string, any>): string | null {
+  const { language, code, expectedOutput } = payload;
+  if (typeof language !== "string" || !language.trim()) {
+    return "CODE_TRACING 'language' must be a non-empty string";
+  }
+  if (typeof code !== "string" || !code.trim()) {
+    return "CODE_TRACING 'code' must be a non-empty string";
+  }
+  if (typeof expectedOutput !== "string" || !expectedOutput.trim()) {
+    return "CODE_TRACING 'expectedOutput' must be a non-empty string";
+  }
+  return null;
+}
+
+// --- PROOF: given + toProve + ordered list of steps ---
+function validateProof(payload: Record<string, any>): string | null {
+  const { toProve, steps } = payload;
+  if (typeof toProve !== "string" || !toProve.trim()) {
+    return "PROOF 'toProve' must be a non-empty string";
+  }
+  if (!Array.isArray(steps) || steps.length < 2) {
+    return "PROOF must have at least 2 steps";
+  }
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    if (!s || typeof s !== "object") return `Step ${i + 1} must be an object`;
+    if (typeof s.statement !== "string" || !s.statement.trim()) {
+      return `Step ${i + 1} 'statement' must be a non-empty string`;
+    }
+    if (typeof s.reason !== "string" || !s.reason.trim()) {
+      return `Step ${i + 1} 'reason' must be a non-empty string`;
+    }
+  }
+  return null;
 }
 
 // --- LABEL_DIAGRAM: image + pins; each pin has (x,y) %s and a label ---
