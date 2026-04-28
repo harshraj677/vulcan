@@ -51,9 +51,87 @@ export function validatePayload(
       return validateIntegerType(payload);
     case "ASSERTION_REASON":
       return validateAssertionReason(payload);
+    case "LABEL_DIAGRAM":
+      return validateLabelDiagram(payload);
+    case "CLOZE_TEST":
+      return validateClozeTest(payload);
     default:
       return `Unknown question type: ${type}`;
   }
+}
+
+// --- LABEL_DIAGRAM: image + pins; each pin has (x,y) %s and a label ---
+function validateLabelDiagram(payload: Record<string, any>): string | null {
+  const { imageUrl, pins } = payload;
+  if (typeof imageUrl !== "string" || !imageUrl.trim()) {
+    return "LABEL_DIAGRAM must have an 'imageUrl' (data URL or CDN URL)";
+  }
+  if (!Array.isArray(pins) || pins.length < 2) {
+    return "LABEL_DIAGRAM must have at least 2 labelled pins";
+  }
+  for (let i = 0; i < pins.length; i++) {
+    const p = pins[i];
+    if (!p || typeof p !== "object") return `Pin ${i + 1} must be an object`;
+    if (typeof p.id !== "string" || !p.id) return `Pin ${i + 1} missing 'id'`;
+    if (typeof p.x !== "number" || p.x < 0 || p.x > 100) {
+      return `Pin ${i + 1} 'x' must be a number between 0 and 100 (percentage)`;
+    }
+    if (typeof p.y !== "number" || p.y < 0 || p.y > 100) {
+      return `Pin ${i + 1} 'y' must be a number between 0 and 100 (percentage)`;
+    }
+    if (typeof p.label !== "string" || !p.label.trim()) {
+      return `Pin ${i + 1} 'label' must be a non-empty string`;
+    }
+  }
+  return null;
+}
+
+// --- CLOZE_TEST: passage with {{N}} markers + per-blank answers ---
+function validateClozeTest(payload: Record<string, any>): string | null {
+  const { passage, blanks } = payload;
+  if (typeof passage !== "string" || passage.trim().length < 10) {
+    return "CLOZE_TEST 'passage' must be a string of at least 10 characters";
+  }
+  if (!Array.isArray(blanks) || blanks.length < 1) {
+    return "CLOZE_TEST must have at least 1 blank";
+  }
+  // Collect referenced blank ids from the passage
+  const referenced = new Set<number>();
+  const re = /\{\{\s*(\d+)\s*\}\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(passage)) !== null) {
+    const id = parseInt(m[1] || "", 10);
+    if (!Number.isNaN(id)) referenced.add(id);
+  }
+  // Each blank in the array must reference a passage marker
+  const definedIds = new Set<number>();
+  for (let i = 0; i < blanks.length; i++) {
+    const b = blanks[i];
+    if (typeof b?.id !== "number" || !Number.isInteger(b.id) || b.id < 1) {
+      return `Blank ${i + 1} 'id' must be a positive integer`;
+    }
+    if (definedIds.has(b.id)) {
+      return `Blank id ${b.id} is defined more than once`;
+    }
+    definedIds.add(b.id);
+    if (!Array.isArray(b.acceptedAnswers) || b.acceptedAnswers.length < 1) {
+      return `Blank ${b.id} must have at least 1 accepted answer`;
+    }
+    if (b.acceptedAnswers.some((a: any) => typeof a !== "string" || !a.trim())) {
+      return `Blank ${b.id} accepted answers must all be non-empty strings`;
+    }
+    if (b.options && !Array.isArray(b.options)) {
+      return `Blank ${b.id} 'options' must be an array if provided`;
+    }
+  }
+  // Symmetric check: every passage marker has a blank, every blank has a marker
+  for (const id of referenced) {
+    if (!definedIds.has(id)) return `Passage references {{${id}}} but no blank with id ${id} is defined`;
+  }
+  for (const id of definedIds) {
+    if (!referenced.has(id)) return `Blank id ${id} is defined but {{${id}}} is missing from the passage`;
+  }
+  return null;
 }
 
 // --- INTEGER_TYPE: JEE-style single-integer answer (0..9999) ---

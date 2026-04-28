@@ -74,6 +74,11 @@ export const QUESTION_TYPES = [
   "INTEGER_TYPE",
   // CBSE / NEET / JEE assertion-reason — two statements + fixed key.
   "ASSERTION_REASON",
+  // Drag-labels-onto-image (anatomy, plant, geography, circuit).
+  "LABEL_DIAGRAM",
+  // Cloze test — passage with {{1}}, {{2}} markers; per-blank answers
+  // and optional dropdown choices.
+  "CLOZE_TEST",
 ] as const;
 
 export type QuestionType = (typeof QUESTION_TYPES)[number];
