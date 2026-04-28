@@ -70,6 +70,10 @@ export const QUESTION_TYPES = [
   // Structured-data prompts (IELTS / TOEFL Writing Task 1 style):
   // a data table the student must describe in prose.
   "TABLE",
+  // JEE Main/Advanced integer-type — exact non-negative integer 0..9999.
+  "INTEGER_TYPE",
+  // CBSE / NEET / JEE assertion-reason — two statements + fixed key.
+  "ASSERTION_REASON",
 ] as const;
 
 export type QuestionType = (typeof QUESTION_TYPES)[number];

@@ -47,9 +47,51 @@ export function validatePayload(
       return validateMathExpression(payload);
     case "TABLE":
       return validateTable(payload);
+    case "INTEGER_TYPE":
+      return validateIntegerType(payload);
+    case "ASSERTION_REASON":
+      return validateAssertionReason(payload);
     default:
       return `Unknown question type: ${type}`;
   }
+}
+
+// --- INTEGER_TYPE: JEE-style single-integer answer (0..9999) ---
+function validateIntegerType(payload: Record<string, any>): string | null {
+  const { correctValue } = payload;
+  if (typeof correctValue !== "number" || !Number.isFinite(correctValue)) {
+    return "INTEGER_TYPE must have a numeric 'correctValue'";
+  }
+  if (!Number.isInteger(correctValue)) {
+    return "INTEGER_TYPE 'correctValue' must be a whole number (no decimals)";
+  }
+  if (correctValue < 0 || correctValue > 9999) {
+    return "INTEGER_TYPE 'correctValue' must be between 0 and 9999";
+  }
+  return null;
+}
+
+// --- ASSERTION_REASON: assertion + reason text + fixed-key option choice ---
+function validateAssertionReason(payload: Record<string, any>): string | null {
+  const { assertion, reason, correctOption, optionCount } = payload;
+  if (typeof assertion !== "string" || !assertion.trim()) {
+    return "ASSERTION_REASON 'assertion' must be a non-empty string";
+  }
+  if (typeof reason !== "string" || !reason.trim()) {
+    return "ASSERTION_REASON 'reason' must be a non-empty string";
+  }
+  const allowedOptions = ["A", "B", "C", "D", "E"];
+  if (typeof correctOption !== "string" || !allowedOptions.includes(correctOption)) {
+    return "ASSERTION_REASON 'correctOption' must be one of A, B, C, D, E";
+  }
+  // optionCount defaults to 4 if absent; only 4 or 5 are valid.
+  if (optionCount !== undefined && optionCount !== 4 && optionCount !== 5) {
+    return "ASSERTION_REASON 'optionCount' must be 4 or 5";
+  }
+  if ((optionCount ?? 4) === 4 && correctOption === "E") {
+    return "ASSERTION_REASON option 'E' is only valid when optionCount is 5";
+  }
+  return null;
 }
 
 // --- TABLE: data grid + essay/short-answer response. Used for IELTS/
