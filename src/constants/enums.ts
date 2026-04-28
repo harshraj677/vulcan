@@ -67,6 +67,9 @@ export const QUESTION_TYPES = [
   "HOTSPOT",
   "DIAGRAM",
   "MATH_EXPRESSION",
+  // Structured-data prompts (IELTS / TOEFL Writing Task 1 style):
+  // a data table the student must describe in prose.
+  "TABLE",
 ] as const;
 
 export type QuestionType = (typeof QUESTION_TYPES)[number];

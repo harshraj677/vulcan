@@ -45,9 +45,39 @@ export function validatePayload(
       return validateDiagram(payload);
     case "MATH_EXPRESSION":
       return validateMathExpression(payload);
+    case "TABLE":
+      return validateTable(payload);
     default:
       return `Unknown question type: ${type}`;
   }
+}
+
+// --- TABLE: data grid + essay/short-answer response. Used for IELTS/
+// TOEFL Writing Task 1 style prompts where the student describes a table ---
+function validateTable(payload: Record<string, any>): string | null {
+  const { headers, rows, answerType } = payload;
+  if (!Array.isArray(headers) || headers.length < 1) {
+    return "TABLE payload must have a 'headers' array with at least 1 column";
+  }
+  if (headers.some((h: any) => typeof h !== "string" || !h.trim())) {
+    return "TABLE every header must be a non-empty string";
+  }
+  if (!Array.isArray(rows) || rows.length < 1) {
+    return "TABLE payload must have a 'rows' array with at least 1 row";
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!Array.isArray(row)) {
+      return `TABLE row ${i + 1} must be an array of cell strings`;
+    }
+    if (row.length !== headers.length) {
+      return `TABLE row ${i + 1} has ${row.length} cells but the header has ${headers.length} columns`;
+    }
+  }
+  if (answerType && answerType !== "essay" && answerType !== "short_answer") {
+    return "TABLE 'answerType' must be 'essay' or 'short_answer'";
+  }
+  return null;
 }
 
 // --- MCQ: exactly one correct answer, min 2 options ---
