@@ -4,6 +4,7 @@ import { QuestionVersion } from "../models/QuestionVersion.js";
 import { validatePayload } from "../services/question.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
 import { generateExplanation } from "../services/geminiExplain.service.js";
+import { gradeFreeResponse } from "../services/geminiGrade.service.js";
 import { parseMoodleXml } from "../services/moodleXml.service.js";
 import { QUESTION_TYPES, DIFFICULTY_LEVELS, BLOOM_LEVELS } from "../constants/enums.js";
 
@@ -587,6 +588,64 @@ export const aiGenerateExplanation = async (
   } catch (error: any) {
     console.error("❌ AI explanation error:", error);
     res.status(500).json({ message: error.message || "Failed to generate explanation" });
+  }
+};
+
+// ========== POST /api/questions/grade-essay ==========
+// LLM-graded rubric scoring for free-response answers (ESSAY,
+// SHORT_ANSWER, CASE_STUDY sub-questions, TABLE-essay-mode). Used both
+// at runtime when a student submits, and from the editor's "test grade"
+// panel where the admin pastes a sample answer to validate the rubric
+// before publishing the question.
+export const aiGradeEssay = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const {
+      questionContent,
+      questionType,
+      studentAnswer,
+      rubric,
+      sampleAnswer,
+      subject,
+      topic,
+      minWords,
+      maxWords,
+    } = req.body;
+
+    if (!questionContent || typeof questionContent !== "string") {
+      res.status(400).json({ message: "questionContent is required" });
+      return;
+    }
+    if (!questionType || typeof questionType !== "string") {
+      res.status(400).json({ message: "questionType is required" });
+      return;
+    }
+    if (!studentAnswer || typeof studentAnswer !== "string") {
+      res.status(400).json({ message: "studentAnswer is required" });
+      return;
+    }
+    if (!Array.isArray(rubric) || rubric.length === 0) {
+      res.status(400).json({ message: "rubric must be a non-empty array of criteria" });
+      return;
+    }
+
+    const result = await gradeFreeResponse({
+      questionContent,
+      questionType,
+      studentAnswer,
+      rubric,
+      sampleAnswer,
+      subject,
+      topic,
+      minWords,
+      maxWords,
+    });
+    res.status(200).json(result);
+  } catch (error: any) {
+    console.error("❌ AI grading error:", error);
+    res.status(500).json({ message: error.message || "Failed to grade response" });
   }
 };
 

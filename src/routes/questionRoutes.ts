@@ -12,6 +12,7 @@ import {
   getQuestionVersions,
   bulkImportQuestions,
   aiGenerateExplanation,
+  aiGradeEssay,
   bulkDelete,
   bulkMove,
   bulkStatus,
@@ -63,6 +64,11 @@ router.post("/import-moodle-xml", xmlUpload as any, importMoodleXml as RequestHa
 
 // AI: generate explanation for a draft question (no persistence)
 router.post("/generate-explanation", aiGenerateExplanation as RequestHandler);
+
+// AI: rubric-based grading of free-response answers (essay/short-answer/etc).
+// Stateless — used both at submission time and from the editor's
+// "Test grade" panel to validate a rubric before publishing.
+router.post("/grade-essay", aiGradeEssay as RequestHandler);
 
 // Bulk operations (Moodle-inspired question bank actions)
 router.post("/bulk-delete", bulkDelete as RequestHandler);
