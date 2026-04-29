@@ -13,6 +13,7 @@ import {
   bulkImportQuestions,
   aiGenerateExplanation,
   aiGradeEssay,
+  aiEvaluateAnswer,
   bulkDelete,
   bulkMove,
   bulkStatus,
@@ -69,6 +70,11 @@ router.post("/generate-explanation", aiGenerateExplanation as RequestHandler);
 // Stateless — used both at submission time and from the editor's
 // "Test grade" panel to validate a rubric before publishing.
 router.post("/grade-essay", aiGradeEssay as RequestHandler);
+
+// Universal answer evaluation. Handles every question type — exact
+// match, fuzzy match, AI rubric, recursive case-study. Stateless;
+// used by student-submit flows and the editor's Test Answer panel.
+router.post("/evaluate", aiEvaluateAnswer as RequestHandler);
 
 // Bulk operations (Moodle-inspired question bank actions)
 router.post("/bulk-delete", bulkDelete as RequestHandler);

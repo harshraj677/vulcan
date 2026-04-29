@@ -5,6 +5,7 @@ import { validatePayload } from "../services/question.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
 import { generateExplanation } from "../services/geminiExplain.service.js";
 import { gradeFreeResponse } from "../services/geminiGrade.service.js";
+import { evaluateAnswer } from "../services/evaluate.service.js";
 import { parseMoodleXml } from "../services/moodleXml.service.js";
 import { QUESTION_TYPES, DIFFICULTY_LEVELS, BLOOM_LEVELS } from "../constants/enums.js";
 
@@ -646,6 +647,46 @@ export const aiGradeEssay = async (
   } catch (error: any) {
     console.error("❌ AI grading error:", error);
     res.status(500).json({ message: error.message || "Failed to grade response" });
+  }
+};
+
+// ========== POST /api/questions/evaluate ==========
+// Universal answer evaluation. Routes to the right per-type evaluator
+// (deterministic for MCQ/MSQ/TF/etc., fuzzy for FILL_BLANK/CLOZE/etc.,
+// AI-rubric for ESSAY/SHORT_ANSWER/TABLE/PROOF). Stateless — used both
+// at student-submission time and from the editor's "Test answer" panel
+// to validate a question end-to-end before publishing.
+//
+// Body: { type, payload, studentAnswer, defaultMark?, questionContent?,
+//         subject?, topic? }
+//
+// Returns the EvaluationResult shape from evaluate.service.ts.
+export const aiEvaluateAnswer = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const { type, payload, studentAnswer, defaultMark, partialCredit, questionContent, subject, topic } = req.body;
+    if (!type || !QUESTION_TYPES.includes(type)) {
+      res.status(400).json({ message: "Valid question type is required" });
+      return;
+    }
+    if (!payload || typeof payload !== "object") {
+      res.status(400).json({ message: "payload is required" });
+      return;
+    }
+    if (studentAnswer === undefined || studentAnswer === null) {
+      res.status(400).json({ message: "studentAnswer is required" });
+      return;
+    }
+    const result = await evaluateAnswer({
+      type, payload, studentAnswer, defaultMark, partialCredit,
+      questionContent, subject, topic,
+    });
+    res.status(200).json(result);
+  } catch (error: any) {
+    console.error("❌ Evaluate error:", error);
+    res.status(500).json({ message: error.message || "Failed to evaluate answer" });
   }
 };
 
