@@ -24,6 +24,20 @@ function isInlineFallbackEnabled(): boolean {
   return process.env.NODE_ENV !== "production";
 }
 
+// Friendly error type so the route handler can map specific failure modes
+// to user-readable messages without string-sniffing.
+class GeminiError extends Error {
+  code: "RATE_LIMITED" | "QUOTA_EXCEEDED" | "INVALID_KEY" | "BAD_RESPONSE" | "NETWORK" | "UNKNOWN";
+  retryAfterSec?: number;
+  constructor(code: GeminiError["code"], message: string, retryAfterSec?: number) {
+    super(message);
+    this.code = code;
+    if (retryAfterSec !== undefined) this.retryAfterSec = retryAfterSec;
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 async function callGeminiAPI(
   pdfText: string,
   questionCount: number,
@@ -35,7 +49,7 @@ async function callGeminiAPI(
 ): Promise<any[]> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY not configured");
+    throw new GeminiError("INVALID_KEY", "GEMINI_API_KEY not configured on the server.");
   }
 
   // Distribute count across requested types so the model returns a mix
@@ -83,41 +97,88 @@ Return ONLY a JSON array. No markdown fences, no preamble.
 SOURCE MATERIAL:
 ${pdfText.substring(0, 8000)}`;
 
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 8192,
-          responseMimeType: "application/json",
-        },
-      }),
-    }
-  );
+  // Free-tier Gemini limits are tight (15 RPM on 2.0-flash). 429s during
+  // bursty admin use are common and almost always clear within a minute.
+  // Retry up to 3 times (initial + 2 retries) with 5s and 15s backoff.
+  // 503 (server temporarily overloaded) gets the same treatment.
+  const MAX_ATTEMPTS = 3;
+  const backoff = [0, 5000, 15000]; // ms before each attempt
+  let lastError: GeminiError | null = null;
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Gemini API error (${response.status}): ${errorText}`);
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (backoff[attempt]! > 0) await sleep(backoff[attempt]!);
+
+    let response: globalThis.Response;
+    try {
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.7,
+              maxOutputTokens: 8192,
+              responseMimeType: "application/json",
+            },
+          }),
+        }
+      );
+    } catch (err: any) {
+      // Network / DNS / fetch crash — retry once or twice
+      lastError = new GeminiError("NETWORK", `Network error reaching Gemini: ${err?.message || "unknown"}`);
+      continue;
+    }
+
+    if (response.ok) {
+      const data = await response.json();
+      const textContent = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
+      try {
+        const parsed = JSON.parse(textContent);
+        return Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        throw new GeminiError("BAD_RESPONSE", "Gemini returned a response that wasn't valid JSON. Try a smaller question count or simpler source text.");
+      }
+    }
+
+    // Translate non-OK status into a typed GeminiError. 429 / 503 are
+    // retryable; other status codes break out immediately.
+    const errorText = await response.text().catch(() => "");
+    if (response.status === 429) {
+      // Gemini sometimes includes a "retryDelay" hint in the JSON body.
+      let retryAfter = 30;
+      try {
+        const body = JSON.parse(errorText);
+        const details = body?.error?.details || [];
+        for (const d of details) {
+          if (d?.["@type"]?.includes("RetryInfo") && typeof d?.retryDelay === "string") {
+            const m = d.retryDelay.match(/(\d+)/);
+            if (m) retryAfter = parseInt(m[1], 10);
+          }
+        }
+      } catch { /* fall back to default 30s */ }
+      lastError = new GeminiError(
+        "RATE_LIMITED",
+        `Gemini rate limit hit (free tier: 15 requests/min on gemini-2.0-flash). Waiting and retrying — if this keeps happening, try fewer questions per batch or upgrade the API key. (suggested retry in ${retryAfter}s)`,
+        retryAfter,
+      );
+      continue;
+    }
+    if (response.status === 503) {
+      lastError = new GeminiError("RATE_LIMITED", "Gemini is temporarily overloaded — retrying in a few seconds.");
+      continue;
+    }
+    if (response.status === 400 && /api key|apikey|invalid key|api_key/i.test(errorText)) {
+      throw new GeminiError("INVALID_KEY", "Gemini API key is missing or invalid. Check GEMINI_API_KEY on the server.");
+    }
+    if (response.status === 403) {
+      throw new GeminiError("INVALID_KEY", "Gemini API key was rejected (403). Confirm the key has access to the Generative Language API.");
+    }
+    throw new GeminiError("UNKNOWN", `Gemini API error (${response.status}): ${errorText.slice(0, 200) || "no body"}`);
   }
 
-  const data = await response.json();
-  const textContent = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-
-  let questions: any[];
-  try {
-    questions = JSON.parse(textContent);
-    if (!Array.isArray(questions)) {
-      questions = [questions];
-    }
-  } catch {
-    throw new Error("Gemini returned invalid JSON");
-  }
-
-  return questions;
+  throw lastError ?? new GeminiError("UNKNOWN", "Gemini call failed after retries.");
 }
 
 async function runInlineGeneration(params: {
@@ -219,11 +280,17 @@ async function runInlineGeneration(params: {
       { status: "completed", result }
     );
   } catch (error: any) {
+    // Persist the friendly typed error if available, plus its code so the
+    // frontend can render a contextual hint (e.g. show a "wait and retry"
+    // banner on rate limits instead of a generic red box).
+    const isGemini = error instanceof GeminiError;
     await AIGenerationJob.findOneAndUpdate(
       { jobId },
       {
         status: "failed",
-        error: error?.message || "Unknown error",
+        error: isGemini
+          ? error.message
+          : (error?.message || "Unknown error"),
         result,
       }
     );
