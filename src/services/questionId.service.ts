@@ -15,10 +15,12 @@ function abbreviate(name: string, maxLen: number = 4): string {
 
   let code: string;
   if (words.length === 1) {
-    code = words[0];
-  } else {
+    code = words[0] || "";
+  } else if (words.length > 1) {
     // Multi-word: "Motion in 1D" -> "MO" + "1D" = "MO1D"
-    code = words[0].slice(0, 2) + words[words.length - 1];
+    code = (words[0] || "").slice(0, 2) + (words[words.length - 1] || "");
+  } else {
+    code = "";
   }
   return code.replace(/[^A-Z0-9]/g, "").slice(0, maxLen);
 }
@@ -74,7 +76,10 @@ export async function generateQuestionIdNumber(
   if (hierarchy[0]) parts.push(abbreviate(hierarchy[0], 3));
   if (hierarchy[1]) parts.push(abbreviate(hierarchy[1], 4));
   for (let i = 2; i < hierarchy.length; i++) {
-    parts.push(abbreviate(hierarchy[i], 4));
+    const folderName = hierarchy[i];
+    if (folderName) {
+      parts.push(abbreviate(folderName, 4));
+    }
   }
 
   const prefix = parts.join("");

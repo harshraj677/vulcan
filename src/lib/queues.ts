@@ -1,17 +1,18 @@
 import { Queue } from "bullmq";
+import type { Redis } from "ioredis";
 import IORedis from "ioredis";
 
 // Redis connection — gracefully handle missing Redis
-let connection: IORedis | null = null;
+let connection: Redis | null = null;
 let redisAvailable = false;
 
 try {
   const redisUrl = process.env.REDIS_URL || "redis://localhost:6379";
-  connection = new IORedis(redisUrl, {
+  connection = new (IORedis as any)(redisUrl, {
     maxRetriesPerRequest: null,
     enableReadyCheck: false,
     lazyConnect: true, // Don't connect immediately
-    retryStrategy: (times) => {
+    retryStrategy: (times: number) => {
       if (times > 1) {
         console.warn("⚠️ Redis unavailable — AI generation queue disabled");
         return null; // stop retrying
@@ -21,20 +22,22 @@ try {
   });
 
   // Suppress all error events to prevent crashes
-  connection.on("error", () => {
-    // Silently ignore — Redis is optional
-  });
+  if (connection) {
+    connection.on("error", () => {
+      // Silently ignore — Redis is optional
+    });
 
-  connection.on("connect", () => {
-    redisAvailable = true;
-    console.log("✅ Redis connected for BullMQ queues");
-  });
+    connection.on("connect", () => {
+      redisAvailable = true;
+      console.log("✅ Redis connected for BullMQ queues");
+    });
 
-  // Try to connect (non-blocking)
-  connection.connect().catch(() => {
-    console.warn("⚠️ Redis not available — AI question generation requires Redis");
-    connection = null;
-  });
+    // Try to connect (non-blocking)
+    connection.connect().catch(() => {
+      console.warn("⚠️ Redis not available — AI question generation requires Redis");
+      connection = null;
+    });
+  }
 } catch {
   console.warn("⚠️ Redis connection failed — AI generation disabled");
   connection = null;
