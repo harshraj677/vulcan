@@ -4,6 +4,7 @@ import { PDFParse } from "pdf-parse";
 import { getAIQueue } from "../lib/queues.js";
 import { AIGenerationJob } from "../models/AIGenerationJob.js";
 import { Question } from "../models/Question.js";
+import { QuestionFolder } from "../models/QuestionFolder.js";
 import { validatePayload } from "../services/question.service.js";
 import { QUESTION_TYPES } from "../constants/enums.js";
 
@@ -29,40 +30,57 @@ async function callGeminiAPI(
   questionTypes: string[],
   difficulty: number,
   subject?: string,
-  topic?: string
+  topic?: string,
+  bloomLevels?: string[]
 ): Promise<any[]> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY not configured");
   }
 
-  const prompt = `You are an expert question generator. Generate exactly ${questionCount} questions from the following text.
+  // Distribute count across requested types so the model returns a mix
+  // rather than N of one type. Last type absorbs the remainder.
+  const perType = Math.max(1, Math.floor(questionCount / Math.max(1, questionTypes.length)));
+  const remainder = questionCount - perType * questionTypes.length;
+  const breakdown = questionTypes.map((t, i) => `  - ${perType + (i === questionTypes.length - 1 ? remainder : 0)}× ${t}`).join("\n");
 
-Requirements:
-- Question types to generate: ${questionTypes.join(", ")}
-- Difficulty level: ${difficulty}/5
+  const prompt = `You are an expert question-paper writer. Generate exactly ${questionCount} questions from the source material below, following the spec strictly.
+
+Spec
+- Total questions: ${questionCount}
+- Type breakdown:
+${breakdown}
+- Target difficulty: ${difficulty} on a 1–5 scale (1 very easy, 5 very hard).
+${bloomLevels && bloomLevels.length > 0 ? `- Cover these Bloom's levels: ${bloomLevels.join(", ")} (distribute roughly evenly).` : ""}
 ${subject ? `- Subject: ${subject}` : ""}
 ${topic ? `- Topic: ${topic}` : ""}
+- Each question must be original (not a verbatim line from the source) and pedagogically sound.
 
-For each question, return a JSON object with these fields:
-- type: one of ${QUESTION_TYPES.join(", ")}
-- content: the question text (plain text or simple HTML)
-- difficulty: ${difficulty}
-- subject: appropriate subject
-- topic: appropriate topic
-- tags: array of relevant tags
-- payload: depends on type:
-  - MCQ: { "options": [{"text": "...", "isCorrect": true/false}, ...] } (exactly 1 correct, min 4 options)
-  - MSQ: { "options": [{"text": "...", "isCorrect": true/false}, ...], "partialCredit": true } (multiple correct)
-  - FILL_BLANK: { "blanks": [{"acceptedAnswers": ["answer1", "answer2"]}] }
-  - TRUE_FALSE: { "correctAnswer": true/false, "explanation": "..." }
+Output schema — return a JSON ARRAY where each object has:
+- type: ${QUESTION_TYPES.join(" | ")}
+- content: the question text (plain text or simple HTML; do NOT include the answer)
+- difficulty: integer 1–5
+- bloomLevel (optional): one of REMEMBER, UNDERSTAND, APPLY, ANALYZE, EVALUATE, CREATE
+- subject, topic, subtopic (optional): strings
+- tags: array of 1–3 relevant short tags
+- explanation: 1–3 sentence explanation of why the correct answer is correct
+- payload: shape depends on type:
+  - MCQ: { "options": [{"text": "...", "isCorrect": true|false}, ...] } — exactly 1 isCorrect, min 4 options
+  - MSQ: { "options": [{"text": "...", "isCorrect": true|false}, ...], "partialCredit": true } — multiple correct
+  - FILL_BLANK: { "blanks": [{"acceptedAnswers": ["a", "b"]}, ...] }
+  - TRUE_FALSE: { "correctAnswer": true|false, "explanation": "..." }
   - NUMERICAL: { "correctValue": number, "tolerance": number, "unit": "..." }
+  - INTEGER_TYPE: { "correctValue": integer 0–9999, "unit": "..." }
   - MATCH: { "pairs": [{"left": "...", "right": "..."}, ...] }
   - ORDER: { "correctOrder": ["first", "second", "third"] }
+  - SHORT_ANSWER: { "keywords": ["..."], "sampleAnswer": "..." }
+  - ESSAY: { "minWords": 100, "maxWords": 500, "sampleAnswer": "..." }
+  - ASSERTION_REASON: { "assertion": "...", "reason": "...", "optionCount": 4, "correctOption": "A"|"B"|"C"|"D" }
+  - CODE_TRACING: { "language": "python", "code": "...", "expectedOutput": "..." }
 
-Return ONLY a valid JSON array of question objects. No markdown, no explanation.
+Return ONLY a JSON array. No markdown fences, no preamble.
 
-TEXT TO GENERATE FROM:
+SOURCE MATERIAL:
 ${pdfText.substring(0, 8000)}`;
 
   const response = await fetch(
@@ -106,10 +124,12 @@ async function runInlineGeneration(params: {
   jobId: string;
   tenantId: string;
   bankId: string;
+  folderId?: string | null;
   pdfText: string;
   questionCount: number;
   questionTypes: string[];
   difficulty: number;
+  bloomLevels?: string[];
   subject?: string;
   topic?: string;
   createdBy?: any;
@@ -118,10 +138,12 @@ async function runInlineGeneration(params: {
     jobId,
     tenantId,
     bankId,
+    folderId,
     pdfText,
     questionCount,
     questionTypes,
     difficulty,
+    bloomLevels,
     subject,
     topic,
     createdBy,
@@ -143,7 +165,8 @@ async function runInlineGeneration(params: {
       questionTypes,
       difficulty,
       subject,
-      topic
+      topic,
+      bloomLevels,
     );
 
     result.generated = generatedQuestions.length;
@@ -162,9 +185,13 @@ async function runInlineGeneration(params: {
         continue;
       }
 
+      // Saved as DRAFT (status="draft") rather than soft-deleted
+      // (isActive=false). Drafts stay visible to admins for approval —
+      // students don't see them until status flips to "ready".
       const saved = await Question.create({
         tenantId,
         bankId,
+        folderId: folderId || null,
         type: q.type,
         content: q.content || "Generated question",
         payload: q.payload,
@@ -176,7 +203,9 @@ async function runInlineGeneration(params: {
         tags: q.tags || [],
         media: [],
         source: "AI_GENERATED",
-        isActive: false,
+        isActive: true,
+        status: "draft",
+        explanation: q.explanation || "",
         version: 1,
         createdBy,
       });
@@ -201,7 +230,22 @@ async function runInlineGeneration(params: {
   }
 }
 
-// POST /api/questions/ai-generate — upload PDF, enqueue job
+// POST /api/questions/ai-generate
+//
+// Accepts a multipart form with EITHER an uploaded PDF (`pdf` field) OR a
+// pasted text blob (`textContent` field) OR neither (in which case the
+// generator works from `topic` alone — useful for "give me 10 MCQs about
+// the French Revolution").
+//
+// Other body fields:
+//   tenantId, bankId, folderId? — destination
+//   parentFolderId? + createSubFolder=true — auto-create an "AI Drafts –
+//     <date>" sub-folder under parentFolderId and use that as folderId
+//   questionCount, questionTypes[], difficulty, bloomLevels[], subject,
+//     topic — generation knobs
+//
+// Generated questions are saved with status="draft" so admins can review
+// + approve before students see them.
 export const aiGenerate = async (
   req: Request,
   res: Response
@@ -209,60 +253,111 @@ export const aiGenerate = async (
   try {
     const queue = getAIQueue();
 
-    const file = req.file;
-    if (!file) {
-      res.status(400).json({ message: "PDF file is required" });
-      return;
-    }
-
-    // Validate it's actually a PDF
-    if (file.mimetype !== "application/pdf") {
-      res.status(400).json({ message: "Only PDF files are accepted" });
-      return;
-    }
-
-    // Parse PDF text
-    let pdfData;
-    try {
-      const parser = new PDFParse({ data: file.buffer });
-      pdfData = await parser.getText();
-      await parser.destroy();
-    } catch {
-      res.status(400).json({ message: "Failed to parse PDF — file may be corrupted or scanned" });
-      return;
-    }
-
-    if (!pdfData.text || pdfData.text.trim().length < 50) {
-      res.status(400).json({
-        message: "PDF has insufficient readable text. Scanned PDFs are not supported yet.",
-      });
-      return;
-    }
-
     const {
       tenantId = "default",
       bankId = "default",
       questionCount = 10,
       questionTypes = ["MCQ"],
       difficulty = 3,
+      bloomLevels = [],
       subject,
       topic,
+      textContent,
+      parentFolderId,
+      createSubFolder,
     } = req.body;
+    let { folderId } = req.body;
+
+    // Resolve source text — file (PDF), pasted text, or topic-only fallback.
+    let sourceText = "";
+    let sourceLabel = "ai-generated";
+    const file = req.file;
+    if (file) {
+      if (file.mimetype !== "application/pdf") {
+        res.status(400).json({ message: "Only PDF files are accepted" });
+        return;
+      }
+      try {
+        const parser = new PDFParse({ data: file.buffer });
+        const parsed = await parser.getText();
+        await parser.destroy();
+        sourceText = parsed.text || "";
+        sourceLabel = file.originalname;
+      } catch {
+        res.status(400).json({ message: "Failed to parse PDF — file may be corrupted or scanned" });
+        return;
+      }
+      if (!sourceText.trim() || sourceText.trim().length < 50) {
+        res.status(400).json({
+          message: "PDF has insufficient readable text. Scanned PDFs are not supported yet.",
+        });
+        return;
+      }
+    } else if (typeof textContent === "string" && textContent.trim().length >= 50) {
+      sourceText = textContent;
+      sourceLabel = "pasted-text";
+    } else if (topic && typeof topic === "string" && topic.trim()) {
+      // Topic-only mode — feed the topic into the prompt as the "source".
+      // Quality is lower than with real source material but useful for
+      // quick drills.
+      sourceText = `Generate questions about the topic: ${topic}${subject ? ` (subject: ${subject})` : ""}.`;
+      sourceLabel = `topic:${topic.slice(0, 60)}`;
+    } else {
+      res.status(400).json({
+        message: "Provide a PDF (`pdf` field), pasted text (`textContent`, 50+ chars), or at least a `topic`.",
+      });
+      return;
+    }
+
+    // Auto-create a sub-folder for the drafts when asked. Naming format
+    // sorts naturally and is unambiguous if the same parent gets multiple
+    // generations on the same day.
+    if (createSubFolder === "true" || createSubFolder === true) {
+      if (!parentFolderId) {
+        res.status(400).json({ message: "createSubFolder requires parentFolderId" });
+        return;
+      }
+      const parent = await QuestionFolder.findById(parentFolderId);
+      if (!parent) {
+        res.status(404).json({ message: "Parent folder not found" });
+        return;
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 16);
+      const slug = `ai-drafts-${stamp.toLowerCase()}`;
+      const subFolder = await QuestionFolder.create({
+        name: `AI Drafts ${stamp.replace("T", " ").slice(0, 16)}`,
+        description: `Auto-generated questions awaiting review (source: ${sourceLabel}).`,
+        bankId: parent.bankId,
+        tenantId: parent.tenantId,
+        parentFolderId: parent._id,
+        path: `${parent.path}/${slug}`,
+        depth: parent.depth + 1,
+        examTags: parent.examTags || [],
+        sortOrder: 0,
+        color: "#7c3aed", // violet — distinct from regular folders
+        icon: "sparkles",
+        createdBy: req.account?._id,
+      });
+      folderId = String(subFolder._id);
+    }
 
     const count = Math.min(50, Math.max(1, parseInt(questionCount)));
+    const types = Array.isArray(questionTypes) ? questionTypes : [questionTypes];
+    const blooms = Array.isArray(bloomLevels) ? bloomLevels : (bloomLevels ? [bloomLevels] : []);
 
-    // Create job record
     const jobId = uuidv4();
     await AIGenerationJob.create({
       jobId,
       tenantId,
       bankId,
+      folderId: folderId || null,
       status: "queued",
-      pdfFileName: file.originalname,
-      pdfText: pdfData.text.substring(0, 50000), // cap storage
+      pdfFileName: sourceLabel,
+      pdfText: sourceText.substring(0, 50000),
       questionCount: count,
-      questionTypes: Array.isArray(questionTypes) ? questionTypes : [questionTypes],
+      questionTypes: types,
       difficulty: parseInt(difficulty),
+      bloomLevels: blooms,
       subject,
       topic,
       createdBy: req.account?._id,
@@ -273,10 +368,12 @@ export const aiGenerate = async (
         jobId,
         tenantId,
         bankId,
-        pdfText: pdfData.text,
+        folderId: folderId || null,
+        pdfText: sourceText,
         questionCount: count,
-        questionTypes: Array.isArray(questionTypes) ? questionTypes : [questionTypes],
+        questionTypes: types,
         difficulty: parseInt(difficulty),
+        bloomLevels: blooms,
         subject,
         topic,
         createdBy: req.account?._id?.toString(),
@@ -288,23 +385,23 @@ export const aiGenerate = async (
         });
         return;
       }
-
       if (inlineJobsInFlight >= INLINE_FALLBACK_MAX_CONCURRENT) {
         res.status(503).json({
           message: "AI generation fallback is currently at capacity. Please retry shortly.",
         });
         return;
       }
-
       inlineJobsInFlight++;
       void runInlineGeneration({
         jobId,
         tenantId,
         bankId,
-        pdfText: pdfData.text,
+        folderId: folderId || null,
+        pdfText: sourceText,
         questionCount: count,
-        questionTypes: Array.isArray(questionTypes) ? questionTypes : [questionTypes],
+        questionTypes: types,
         difficulty: parseInt(difficulty),
+        bloomLevels: blooms,
         subject,
         topic,
         createdBy: req.account?._id,
@@ -318,6 +415,7 @@ export const aiGenerate = async (
       jobId,
       status: "queued",
       mode: queue ? "queue" : "inline-fallback",
+      folderId: folderId || null,    // frontend uses this to navigate to the drafts folder on completion
     });
   } catch (error: any) {
     console.error("❌ Error in AI generate:", error);
@@ -342,6 +440,7 @@ export const getJobStatus = async (
     res.status(200).json({
       jobId: job.jobId,
       status: job.status,
+      folderId: job.folderId || null,
       pdfFileName: job.pdfFileName,
       questionCount: job.questionCount,
       questionTypes: job.questionTypes,

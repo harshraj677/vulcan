@@ -9,10 +9,12 @@ interface AIGenerationData {
   jobId: string;
   tenantId: string;
   bankId: string;
+  folderId?: string | null;
   pdfText: string;
   questionCount: number;
   questionTypes: string[];
   difficulty: number;
+  bloomLevels?: string[];
   subject?: string;
   topic?: string;
   createdBy: string;
@@ -24,8 +26,13 @@ async function callGeminiAPI(
   questionTypes: string[],
   difficulty: number,
   subject?: string,
-  topic?: string
+  topic?: string,
+  bloomLevels?: string[],
 ): Promise<any[]> {
+  // bloomLevels currently advisory — added to keep the worker signature
+  // in sync with the controller-side helper. The prompt below is the
+  // legacy one; controller-side prompt has the richer breakdown.
+  void bloomLevels;
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY not configured");
@@ -106,10 +113,12 @@ async function processJob(job: Job<AIGenerationData>) {
     jobId,
     tenantId,
     bankId,
+    folderId,
     pdfText,
     questionCount,
     questionTypes,
     difficulty,
+    bloomLevels,
     subject,
     topic,
     createdBy,
@@ -136,7 +145,8 @@ async function processJob(job: Job<AIGenerationData>) {
       questionTypes,
       difficulty,
       subject,
-      topic
+      topic,
+      bloomLevels,
     );
 
     result.generated = generatedQuestions.length;
@@ -158,10 +168,13 @@ async function processJob(job: Job<AIGenerationData>) {
         continue;
       }
 
-      // Save as draft
+      // Saved as DRAFT (status="draft", isActive=true) so admins can
+      // see + approve. Students don't see drafts — that gate flips when
+      // status moves to "ready" via the approval flow.
       const saved = await Question.create({
         tenantId,
         bankId,
+        folderId: folderId || null,
         type: q.type,
         content: q.content || "Generated question",
         payload: q.payload,
@@ -173,13 +186,15 @@ async function processJob(job: Job<AIGenerationData>) {
         tags: q.tags || [],
         media: [],
         source: "AI_GENERATED",
-        isActive: false, // Draft state — needs human approval
+        isActive: true,
+        status: "draft",
+        explanation: q.explanation || "",
         version: 1,
         createdBy,
       });
 
       result.savedAsDraft++;
-      result.questionIds.push(saved._id.toString());
+      result.questionIds.push(String(saved._id));
     }
 
     // Update job as completed

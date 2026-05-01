@@ -4,12 +4,17 @@ export interface IAIGenerationJob extends Document {
   jobId: string;
   tenantId: string;
   bankId: string;
+  // Destination folder for the generated questions. May be a freshly-
+  // created sub-folder when the request asked for one. Null/undefined =
+  // saved at the bank root (legacy behavior).
+  folderId?: string | null;
   status: "queued" | "processing" | "completed" | "failed";
   pdfFileName: string;
   pdfText?: string;
   questionCount: number;
   questionTypes: string[];
   difficulty: number;
+  bloomLevels?: string[];
   subject?: string;
   topic?: string;
   result?: {
@@ -29,6 +34,8 @@ const aiGenerationJobSchema = new Schema<IAIGenerationJob>(
     jobId: { type: String, required: true, unique: true, index: true },
     tenantId: { type: String, required: true },
     bankId: { type: String, required: true },
+    folderId: { type: String, default: null },
+    bloomLevels: { type: [String], default: [] },
     status: {
       type: String,
       enum: ["queued", "processing", "completed", "failed"],
