@@ -139,12 +139,12 @@ const hintSchema = new Schema(
 const questionSchema = new Schema<IQuestion>(
   {
     tenantId: {
-      type: String,
+      type: Schema.Types.ObjectId,
       required: [true, "Tenant ID is required"],
       index: true,
     },
     bankId: {
-      type: String,
+      type: Schema.Types.ObjectId,
       required: [true, "Question Bank ID is required"],
       index: true,
     },
@@ -323,13 +323,14 @@ const questionSchema = new Schema<IQuestion>(
 
 // --- Pre-save: generate content hash for duplicate detection ---
 questionSchema.pre("save", function (next) {
-  if (this.isModified("content")) {
-    const normalized = this.content
+  const doc = this as any;
+  if (doc.isModified("content")) {
+    const normalized = doc.content
       .replace(/<[^>]*>/g, "") // strip HTML tags
       .replace(/\s+/g, " ")   // normalize whitespace
       .trim()
       .toLowerCase();
-    this.contentHash = crypto.createHash("md5").update(normalized).digest("hex");
+    doc.contentHash = crypto.createHash("md5").update(normalized).digest("hex");
   }
   next();
 });
