@@ -38,34 +38,50 @@ class GeminiError extends Error {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// A "group" is N questions of one type at one difficulty with optional
+// Bloom levels — the unit the new UI works in. Setting count=1 in a
+// group gives per-question control without the prompt growing
+// dramatically. The legacy flat path (single difficulty + types[])
+// converts into a single equivalent group internally.
+export interface GenerateGroup {
+  count: number;
+  type: string;
+  difficulty: number;
+  bloomLevels?: string[];
+}
+
 async function callGeminiAPI(
   pdfText: string,
-  questionCount: number,
-  questionTypes: string[],
-  difficulty: number,
+  groups: GenerateGroup[],
   subject?: string,
-  topic?: string,
-  bloomLevels?: string[]
+  topic?: string
 ): Promise<any[]> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new GeminiError("INVALID_KEY", "GEMINI_API_KEY not configured on the server.");
   }
 
-  // Distribute count across requested types so the model returns a mix
-  // rather than N of one type. Last type absorbs the remainder.
-  const perType = Math.max(1, Math.floor(questionCount / Math.max(1, questionTypes.length)));
-  const remainder = questionCount - perType * questionTypes.length;
-  const breakdown = questionTypes.map((t, i) => `  - ${perType + (i === questionTypes.length - 1 ? remainder : 0)}× ${t}`).join("\n");
+  const totalCount = groups.reduce((s, g) => s + g.count, 0);
 
-  const prompt = `You are an expert question-paper writer. Generate exactly ${questionCount} questions from the source material below, following the spec strictly.
+  // Per-group breakdown — model gets explicit "5× MCQ at difficulty 3
+  // (Bloom: Apply, Analyze)" lines instead of guessing how to split a
+  // flat count across types and difficulties.
+  const breakdown = groups
+    .map((g, i) => {
+      const blooms = (g.bloomLevels || []).filter(Boolean);
+      const bloomNote = blooms.length > 0 ? ` · Bloom: ${blooms.join(", ")}` : "";
+      return `  ${i + 1}. ${g.count}× ${g.type} at difficulty ${g.difficulty}/5${bloomNote}`;
+    })
+    .join("\n");
+
+  const prompt = `You are an expert question-paper writer. Generate exactly ${totalCount} questions from the source material below, following the spec strictly.
 
 Spec
-- Total questions: ${questionCount}
-- Type breakdown:
+- Total questions: ${totalCount}
+- Per-group breakdown (treat each group's count as a hard requirement):
 ${breakdown}
-- Target difficulty: ${difficulty} on a 1–5 scale (1 very easy, 5 very hard).
-${bloomLevels && bloomLevels.length > 0 ? `- Cover these Bloom's levels: ${bloomLevels.join(", ")} (distribute roughly evenly).` : ""}
+- Difficulty scale: 1 very easy, 5 very hard. Stay within each group's stated difficulty.
+- Bloom's taxonomy: when a group lists Bloom levels, distribute that group's questions evenly across them.
 ${subject ? `- Subject: ${subject}` : ""}
 ${topic ? `- Topic: ${topic}` : ""}
 - Each question must be original (not a verbatim line from the source) and pedagogically sound.
@@ -187,10 +203,7 @@ async function runInlineGeneration(params: {
   bankId: string;
   folderId?: string | null;
   pdfText: string;
-  questionCount: number;
-  questionTypes: string[];
-  difficulty: number;
-  bloomLevels?: string[];
+  groups: GenerateGroup[];
   subject?: string;
   topic?: string;
   createdBy?: any;
@@ -201,10 +214,7 @@ async function runInlineGeneration(params: {
     bankId,
     folderId,
     pdfText,
-    questionCount,
-    questionTypes,
-    difficulty,
-    bloomLevels,
+    groups,
     subject,
     topic,
     createdBy,
@@ -217,17 +227,19 @@ async function runInlineGeneration(params: {
     questionIds: [] as string[],
   };
 
+  // Default difficulty for any saved question that didn't carry one back
+  // from Gemini. We use the first group's difficulty as a sensible
+  // fallback; if there are no groups (shouldn't happen) we use 3.
+  const defaultDifficulty = groups[0]?.difficulty ?? 3;
+
   try {
     await AIGenerationJob.findOneAndUpdate({ jobId }, { status: "processing" });
 
     const generatedQuestions = await callGeminiAPI(
       pdfText,
-      questionCount,
-      questionTypes,
-      difficulty,
+      groups,
       subject,
       topic,
-      bloomLevels,
     );
 
     result.generated = generatedQuestions.length;
@@ -256,7 +268,7 @@ async function runInlineGeneration(params: {
         type: q.type,
         content: q.content || "Generated question",
         payload: q.payload,
-        difficulty: q.difficulty || difficulty,
+        difficulty: q.difficulty || defaultDifficulty,
         bloomLevel: q.bloomLevel || null,
         subject: q.subject || subject || "General",
         topic: q.topic || topic || "General",
@@ -408,9 +420,65 @@ export const aiGenerate = async (
       folderId = String(subFolder._id);
     }
 
-    const count = Math.min(50, Math.max(1, parseInt(questionCount)));
-    const types = Array.isArray(questionTypes) ? questionTypes : [questionTypes];
+    // === Resolve generation groups ===
+    // Two body shapes are accepted:
+    //   1. New: groups: [{ count, type, difficulty, bloomLevels[] }]
+    //      — preferred. Each group drives one row of the prompt
+    //      breakdown, supporting per-group difficulty + Bloom mix.
+    //   2. Legacy flat: { questionCount, questionTypes[], difficulty,
+    //      bloomLevels[] } — collapsed into a single equivalent group
+    //      so old clients keep working.
     const blooms = Array.isArray(bloomLevels) ? bloomLevels : (bloomLevels ? [bloomLevels] : []);
+    // Multipart serialises nested objects as JSON strings — parse if needed.
+    let rawGroups: any[] = [];
+    if (Array.isArray(req.body?.groups)) {
+      rawGroups = req.body.groups;
+    } else if (typeof req.body?.groups === "string" && req.body.groups.trim()) {
+      try {
+        const parsed = JSON.parse(req.body.groups);
+        if (Array.isArray(parsed)) rawGroups = parsed;
+      } catch { /* fall through to legacy path */ }
+    }
+    let groups: GenerateGroup[] = [];
+    if (rawGroups.length > 0) {
+      groups = rawGroups
+        .map((g: any) => ({
+          count: Math.max(1, Math.min(50, parseInt(g.count) || 1)),
+          type: typeof g.type === "string" && (QUESTION_TYPES as readonly string[]).includes(g.type) ? g.type : "MCQ",
+          difficulty: Math.max(1, Math.min(5, parseInt(g.difficulty) || 3)),
+          bloomLevels: Array.isArray(g.bloomLevels) ? g.bloomLevels.filter(Boolean) : [],
+        }));
+      // Hard cap: total ≤ 50. Trim from the end if we go over.
+      let total = 0;
+      groups = groups.flatMap((g) => {
+        const remaining = Math.max(0, 50 - total);
+        if (remaining === 0) return [];
+        const c = Math.min(g.count, remaining);
+        total += c;
+        return [{ ...g, count: c }];
+      }).filter((g) => g.count > 0);
+    } else {
+      // Legacy path: split count evenly across types into a single group.
+      // The prompt breakdown will collapse to one line; same behaviour as before.
+      const count = Math.min(50, Math.max(1, parseInt(questionCount)));
+      const types = (Array.isArray(questionTypes) ? questionTypes : [questionTypes])
+        .filter((t: any): t is string => typeof t === "string" && (QUESTION_TYPES as readonly string[]).includes(t));
+      const validTypes: string[] = types.length > 0 ? types : ["MCQ"];
+      // Build one group per type with even distribution (last absorbs remainder).
+      const per = Math.max(1, Math.floor(count / validTypes.length));
+      const remainder = count - per * validTypes.length;
+      groups = validTypes.map((t: string, i: number) => ({
+        count: per + (i === validTypes.length - 1 ? remainder : 0),
+        type: t,
+        difficulty: parseInt(difficulty) || 3,
+        bloomLevels: blooms,
+      }));
+    }
+    if (groups.length === 0) {
+      res.status(400).json({ message: "At least one generation group with count >= 1 is required." });
+      return;
+    }
+    const totalCount = groups.reduce((s, g) => s + g.count, 0);
 
     const jobId = uuidv4();
     await AIGenerationJob.create({
@@ -421,28 +489,35 @@ export const aiGenerate = async (
       status: "queued",
       pdfFileName: sourceLabel,
       pdfText: sourceText.substring(0, 50000),
-      questionCount: count,
-      questionTypes: types,
-      difficulty: parseInt(difficulty),
-      bloomLevels: blooms,
+      questionCount: totalCount,
+      questionTypes: Array.from(new Set(groups.map((g) => g.type))),
+      difficulty: groups[0]?.difficulty ?? 3,
+      bloomLevels: Array.from(new Set(groups.flatMap((g) => g.bloomLevels || []))),
       subject,
       topic,
       createdBy: req.account?._id,
     });
 
+    const runArgs = {
+      jobId,
+      tenantId,
+      bankId,
+      folderId: folderId || null,
+      pdfText: sourceText,
+      groups,
+      subject,
+      topic,
+    };
+
     if (queue) {
       await queue.add("generate-questions", {
-        jobId,
-        tenantId,
-        bankId,
-        folderId: folderId || null,
-        pdfText: sourceText,
-        questionCount: count,
-        questionTypes: types,
-        difficulty: parseInt(difficulty),
-        bloomLevels: blooms,
-        subject,
-        topic,
+        ...runArgs,
+        // Worker still consumes the legacy shape — keep these for backward
+        // compat with the BullMQ worker until that's migrated to groups.
+        questionCount: totalCount,
+        questionTypes: Array.from(new Set(groups.map((g) => g.type))),
+        difficulty: groups[0]?.difficulty ?? 3,
+        bloomLevels: Array.from(new Set(groups.flatMap((g) => g.bloomLevels || []))),
         createdBy: req.account?._id?.toString(),
       });
     } else {
@@ -460,17 +535,7 @@ export const aiGenerate = async (
       }
       inlineJobsInFlight++;
       void runInlineGeneration({
-        jobId,
-        tenantId,
-        bankId,
-        folderId: folderId || null,
-        pdfText: sourceText,
-        questionCount: count,
-        questionTypes: types,
-        difficulty: parseInt(difficulty),
-        bloomLevels: blooms,
-        subject,
-        topic,
+        ...runArgs,
         createdBy: req.account?._id,
       }).finally(() => {
         inlineJobsInFlight = Math.max(0, inlineJobsInFlight - 1);
