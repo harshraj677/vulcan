@@ -24,8 +24,10 @@ import cartRoutes from "./routes/cartRoutes.js";
 import orderRoutes from "./routes/orderRoutes.js";
 import questionRoutes from "./routes/questionRoutes.js";
 import folderRoutes from "./routes/folderRoutes.js";
+import trashRoutes from "./routes/trashRoutes.js";
 import { initializeSuperAdmin } from "./utils/initializeSuperAdmin.js";
 import { startAIWorker } from "./workers/ai-generation.worker.js";
+import { runAutoPurge } from "./services/softDelete.service.js";
 import { mockInitializeSuperAdmin } from "./utils/mockInitializeSuperAdmin.js";
 
 // ✅ Environment variable validation (re-enabled with proper values)
@@ -118,6 +120,7 @@ app.use("/api/cart", cartRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/questions", questionRoutes);
 app.use("/api/folders", folderRoutes);
+app.use("/api/trash", trashRoutes);
 
 // ✅ Health and Root routes
 app.get("/", (_req: Request, res: Response) => {
@@ -155,6 +158,17 @@ const startServer = async () => {
       // Start AI generation worker (requires Redis)
       startAIWorker();
     }
+
+    // Auto-purge cron — every hour, permanently remove soft-deleted
+    // docs whose retention window has expired. setInterval is enough
+    // for single-process deployments; multi-instance setups should
+    // gate this behind a leader-election or move to BullMQ.
+    const PURGE_INTERVAL_MS = 60 * 60 * 1000; // 1h
+    runAutoPurge().catch((err) => console.error("[auto-purge] initial run failed:", err));
+    setInterval(() => {
+      runAutoPurge().catch((err) => console.error("[auto-purge] run failed:", err));
+    }, PURGE_INTERVAL_MS);
+    console.log(`🗑️  Auto-purge cron armed (every ${PURGE_INTERVAL_MS / 60000} min)`);
 
     // Request timeout (10 minutes)
     server.timeout = 10 * 60 * 1000;

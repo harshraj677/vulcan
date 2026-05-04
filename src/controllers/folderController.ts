@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { QuestionBank } from "../models/QuestionBank.js";
 import { QuestionFolder } from "../models/QuestionFolder.js";
 import { Question } from "../models/Question.js";
+import { softDeleteBank, softDeleteFolder } from "../services/softDelete.service.js";
 
 // Escape user-controlled string for safe use inside a regex literal.
 function escapeRegex(str: string): string {
@@ -93,12 +94,30 @@ export const updateBank = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
+// Soft-delete a bank — cascades through all its folders + questions
+// (same deletionId so Restore brings back everything together).
+// Permanent removal happens via the recycle-bin endpoints or auto-purge.
 export const deleteBank = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    await QuestionBank.findByIdAndDelete(id);
-    res.status(200).json({ message: "Bank deleted" });
+    if (!id) {
+      res.status(400).json({ message: "Bank id is required" });
+      return;
+    }
+    const result = await softDeleteBank(id, {
+      tenantId: (req.account as any)?.tenantId || "default",
+      actorId: req.account?._id as any,
+      actorName: (req.account as any)?.name,
+    }, req.body?.reason);
+    res.status(200).json({
+      message: `Bank moved to recycle bin (${result.folders} folders, ${result.questions} questions)`,
+      ...result,
+    });
   } catch (error: any) {
+    if (/not found|already deleted/i.test(error?.message || "")) {
+      res.status(404).json({ message: error.message });
+      return;
+    }
     res.status(500).json({ message: error.message || "Failed to delete bank" });
   }
 };
@@ -449,25 +468,31 @@ export const moveFolder = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
-// Delete folder (soft delete)
+// Soft-delete a folder — cascades to every descendant folder (path
+// prefix match) and every question inside any of them. Same
+// deletionId is stamped on every doc so Restore brings the whole
+// subtree back together.
 export const deleteFolder = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-
-    const folder = await QuestionFolder.findById(id);
-    if (!folder) {
-      res.status(404).json({ message: "Folder not found" });
+    if (!id) {
+      res.status(400).json({ message: "Folder id is required" });
       return;
     }
-
-    // Soft delete this folder and all descendants
-    await QuestionFolder.updateMany(
-      { path: { $regex: `^${escapeRegex(folder.path)}` } },
-      { isActive: false }
-    );
-
-    res.status(200).json({ message: "Folder and subfolders deleted" });
+    const result = await softDeleteFolder(id, {
+      tenantId: (req.account as any)?.tenantId || "default",
+      actorId: req.account?._id as any,
+      actorName: (req.account as any)?.name,
+    }, req.body?.reason);
+    res.status(200).json({
+      message: `Folder moved to recycle bin (${result.folders} folder${result.folders === 1 ? "" : "s"}, ${result.questions} question${result.questions === 1 ? "" : "s"})`,
+      ...result,
+    });
   } catch (error: any) {
+    if (/not found|already deleted/i.test(error?.message || "")) {
+      res.status(404).json({ message: error.message });
+      return;
+    }
     res.status(500).json({ message: error.message || "Failed to delete folder" });
   }
 };

@@ -6,6 +6,7 @@ import { generateQuestionIdNumber } from "../services/questionId.service.js";
 import { generateExplanation } from "../services/geminiExplain.service.js";
 import { gradeFreeResponse } from "../services/geminiGrade.service.js";
 import { evaluateAnswer } from "../services/evaluate.service.js";
+import { softDeleteQuestion } from "../services/softDelete.service.js";
 import { parseMoodleXml } from "../services/moodleXml.service.js";
 import { QUESTION_TYPES, DIFFICULTY_LEVELS, BLOOM_LEVELS } from "../constants/enums.js";
 
@@ -335,25 +336,30 @@ export const updateQuestion = async (
 
 // ========== DELETE /api/questions/:id ==========
 
+// Soft-delete a question — moves it to the recycle bin where it sits
+// until restored or auto-purged (default 30 days). The legacy
+// isActive=false path is gone; deletedAt is the source of truth now.
 export const deleteQuestion = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
     const { id } = req.params;
-    const question = await Question.findById(id);
-
-    if (!question) {
-      res.status(404).json({ message: "Question not found" });
+    if (!id) {
+      res.status(400).json({ message: "Question id is required" });
       return;
     }
-
-    // Soft delete
-    question.isActive = false;
-    await question.save();
-
-    res.status(200).json({ message: "Question deleted successfully" });
+    const result = await softDeleteQuestion(id, {
+      tenantId: (req.account as any)?.tenantId || "default",
+      actorId: req.account?._id as any,
+      actorName: (req.account as any)?.name,
+    }, req.body?.reason);
+    res.status(200).json({ message: "Question moved to recycle bin", ...result });
   } catch (error: any) {
+    if (/not found|already deleted/i.test(error?.message || "")) {
+      res.status(404).json({ message: error.message });
+      return;
+    }
     console.error("❌ Error deleting question:", error);
     res.status(500).json({ message: error.message || "Failed to delete question" });
   }

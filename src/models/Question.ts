@@ -111,6 +111,16 @@ export interface IQuestion extends Document {
   rubricId?: Types.ObjectId;
   createdBy: Types.ObjectId;
   updatedBy?: Types.ObjectId;
+  // --- Soft-delete / recycle-bin fields ---
+  // deletedAt null = active; non-null = soft-deleted (in recycle bin).
+  // deletionId groups every doc soft-deleted in one cascade so restore
+  // can bring them back together. purgeAfter is when the auto-purge cron
+  // will permanently remove this doc (deletedAt + retention window).
+  deletedAt?: Date | null;
+  deletedBy?: Types.ObjectId | null;
+  deletionReason?: string | null;
+  deletionId?: string | null;   // UUID stamping the cascade group
+  purgeAfter?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -293,6 +303,12 @@ const questionSchema = new Schema<IQuestion>(
       ref: "Admin",
       required: [true, "Created by is required"],
     },
+    // Soft-delete / recycle-bin fields
+    deletedAt: { type: Date, default: null, index: true },
+    deletedBy: { type: Schema.Types.ObjectId, ref: "Admin", default: null },
+    deletionReason: { type: String, default: null },
+    deletionId: { type: String, default: null, index: true },
+    purgeAfter: { type: Date, default: null, index: true },
     qualityScore: {
       type: Number,
       min: 0,
@@ -327,6 +343,22 @@ const questionSchema = new Schema<IQuestion>(
   },
   { timestamps: true }
 );
+
+// --- Soft-delete: auto-exclude soft-deleted docs from every find / count / update ---
+// Anyone who actually wants to see deleted docs (recycle bin queries)
+// must pass `.setOptions({ withDeleted: true })` explicitly. This keeps
+// the rest of the controller code from accidentally returning trash.
+const excludeSoftDeleted = function (this: any, next: () => void) {
+  const opts = this.getOptions ? this.getOptions() : {};
+  if (opts && opts.withDeleted) return next();
+  const q = this.getQuery();
+  // Only inject if the caller hasn't already set a deletedAt filter.
+  if (q.deletedAt === undefined) {
+    this.setQuery({ ...q, deletedAt: null });
+  }
+  next();
+};
+questionSchema.pre(["find", "findOne", "findOneAndUpdate", "countDocuments", "updateMany", "updateOne"] as any, excludeSoftDeleted);
 
 // --- Pre-save: generate content hash for duplicate detection ---
 questionSchema.pre("save", function (next) {
