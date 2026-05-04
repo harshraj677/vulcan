@@ -22,6 +22,7 @@
 
 import type { QuestionType } from "../constants/enums.js";
 import { gradeFreeResponse, type RubricCriterion } from "./geminiGrade.service.js";
+import { judgeAnswer, renderCorrectAnswerText } from "./geminiJudge.service.js";
 
 // ============================================================
 // Public API
@@ -66,6 +67,12 @@ interface EvaluateRequest {
   // Question-level config that flows through to the result
   defaultMark?: number;          // total points the question is worth (default 1)
   partialCredit?: boolean;       // override per-question; falls back to type default
+  // "static" runs the deterministic / fuzzy / rubric evaluator chain.
+  // "ai"     bypasses that and asks Gemini to judge student vs answer key
+  //          directly — useful for synonyms, near-matches, partial credit
+  //          on questions the deterministic path would mark wrong.
+  // Defaults to "static" when omitted.
+  gradingMode?: "static" | "ai";
   // For AI-graded types
   questionContent?: string;
   subject?: string;
@@ -74,6 +81,16 @@ interface EvaluateRequest {
 
 export async function evaluateAnswer(req: EvaluateRequest): Promise<EvaluationResult> {
   const maxScore = typeof req.defaultMark === "number" && req.defaultMark > 0 ? req.defaultMark : 1;
+
+  // If the teacher chose AI grading on this question, take the generic
+  // judge path: render the answer key as text, hand it + the student's
+  // answer to Gemini, and let it decide. Skips the type-specific
+  // deterministic / fuzzy evaluators entirely.
+  // CASE_STUDY recurses to its own evaluator regardless — sub-questions
+  // each carry their own gradingMode if needed.
+  if (req.gradingMode === "ai" && req.type !== "CASE_STUDY") {
+    return await aiJudge(req, maxScore);
+  }
 
   switch (req.type) {
     case "MCQ":              return evalMCQ(req, maxScore);
@@ -658,6 +675,53 @@ async function aiGrade(
     })),
     needsReview: result.needsReview,
     confidence: result.confidence,
+    graderType: "ai",
+  };
+}
+
+// Generic AI judge — used when a question's gradingMode is "ai".
+// Works for any type: render the answer key, ask Gemini to compare.
+async function aiJudge(req: EvaluateRequest, maxScore: number): Promise<EvaluationResult> {
+  const studentAnswerStr = (() => {
+    const a = req.studentAnswer;
+    if (typeof a === "string") return a;
+    if (typeof a === "number" || typeof a === "boolean") return String(a);
+    if (a && typeof a === "object") {
+      // Try common shapes the deterministic evaluators accept, then fall
+      // back to JSON so the judge at least sees something.
+      if (typeof a.answer === "string") return a.answer;
+      if (typeof a.value === "string" || typeof a.value === "number") return String(a.value);
+      if (typeof a.output === "string") return a.output;
+      if (typeof a.expression === "string") return a.expression;
+      if (typeof a.option === "string") return a.option;
+      if (Array.isArray(a.answers)) return a.answers.join(", ");
+      if (Array.isArray(a.order)) return a.order.join(" → ");
+      if (Array.isArray(a.pairs)) return a.pairs.map((p: any) => `${p.left} → ${p.right}`).join("; ");
+      return JSON.stringify(a);
+    }
+    return "";
+  })();
+
+  const correctAnswerText = renderCorrectAnswerText(req.type, req.payload);
+
+  const verdict = await judgeAnswer({
+    questionContent: req.questionContent || "",
+    questionType: req.type,
+    correctAnswerText,
+    studentAnswer: studentAnswerStr,
+    maxScore,
+    ...(req.subject !== undefined ? { subject: req.subject } : {}),
+    ...(req.topic !== undefined ? { topic: req.topic } : {}),
+  });
+
+  return {
+    isCorrect: verdict.isCorrect,
+    score: verdict.score,
+    maxScore,
+    pct: maxScore > 0 ? Math.round((verdict.score / maxScore) * 100) : 0,
+    feedback: verdict.feedback,
+    needsReview: verdict.needsReview,
+    confidence: verdict.confidence,
     graderType: "ai",
   };
 }

@@ -17,6 +17,7 @@ interface AIGenerationData {
   bloomLevels?: string[];
   subject?: string;
   topic?: string;
+  gradingMode?: "static" | "ai";
   createdBy: string;
 }
 
@@ -121,6 +122,7 @@ async function processJob(job: Job<AIGenerationData>) {
     bloomLevels,
     subject,
     topic,
+    gradingMode = "static",
     createdBy,
   } = job.data;
 
@@ -188,6 +190,7 @@ async function processJob(job: Job<AIGenerationData>) {
         source: "AI_GENERATED",
         isActive: true,
         status: "draft",
+        gradingMode,
         explanation: q.explanation || "",
         version: 1,
         createdBy,

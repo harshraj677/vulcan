@@ -103,6 +103,11 @@ export interface IQuestion extends Document {
   // --- Moodle-inspired workflow fields ---
   status: "draft" | "ready" | "hidden"; // Moodle: question_versions.status
   idNumber?: string; // Moodle: idnumber — external reference ID for cross-system linking
+  // --- Grading mode: how the student's submission is judged ---
+  // "static" = use answer key with the deterministic / fuzzy evaluator (default).
+  // "ai"     = pass question + answer key + student answer to Gemini and
+  //            let it judge with reasoning. Catches synonyms/near-matches.
+  gradingMode: "static" | "ai";
   // --- Quality fields ---
   qualityScore?: number;
   qualityStatus: "pending" | "approved" | "rejected" | "needs_review";
@@ -297,6 +302,11 @@ const questionSchema = new Schema<IQuestion>(
       type: String,
       default: null,
       trim: true,
+    },
+    gradingMode: {
+      type: String,
+      enum: ["static", "ai"],
+      default: "static",
     },
     createdBy: {
       type: Schema.Types.ObjectId,

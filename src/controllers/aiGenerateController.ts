@@ -206,6 +206,7 @@ async function runInlineGeneration(params: {
   groups: GenerateGroup[];
   subject?: string;
   topic?: string;
+  gradingMode?: "static" | "ai";
   createdBy?: any;
 }) {
   const {
@@ -217,6 +218,7 @@ async function runInlineGeneration(params: {
     groups,
     subject,
     topic,
+    gradingMode = "static",
     createdBy,
   } = params;
 
@@ -278,6 +280,7 @@ async function runInlineGeneration(params: {
         source: "AI_GENERATED",
         isActive: true,
         status: "draft",
+        gradingMode,
         explanation: q.explanation || "",
         version: 1,
         createdBy,
@@ -346,6 +349,12 @@ export const aiGenerate = async (
       createSubFolder,
     } = req.body;
     let { folderId } = req.body;
+
+    // gradingMode: "static" (auto-grader against the AI-generated key) or
+    // "ai" (Gemini judges each student answer at evaluation time). Persisted
+    // on every saved draft so teachers can override per-question later.
+    const gradingMode: "static" | "ai" =
+      req.body?.gradingMode === "ai" ? "ai" : "static";
 
     // Resolve source text — file (PDF), pasted text, or topic-only fallback.
     let sourceText = "";
@@ -507,6 +516,7 @@ export const aiGenerate = async (
       groups,
       subject,
       topic,
+      gradingMode,
     };
 
     if (queue) {

@@ -43,6 +43,7 @@ export const createQuestion = async (
       explanation,
       status,
       idNumber,
+      gradingMode,
     } = req.body;
 
     // Validate question type
@@ -152,6 +153,7 @@ export const createQuestion = async (
       partiallyCorrectFeedback: partiallyCorrectFeedback || "",
       explanation: explanation || "",
       status: status || "ready",
+      gradingMode: gradingMode === "ai" ? "ai" : "static",
       idNumber: finalIdNumber,
       createdBy: req.account?._id,
     });
@@ -313,7 +315,7 @@ export const updateQuestion = async (
       "defaultMark", "penalty", "hints",
       "generalFeedback", "correctFeedback", "incorrectFeedback", "partiallyCorrectFeedback",
       "explanation",
-      "status", "idNumber",
+      "status", "idNumber", "gradingMode",
     ];
     for (const field of allowedFields) {
       if (updates[field] !== undefined) {
@@ -673,7 +675,7 @@ export const aiEvaluateAnswer = async (
   res: Response
 ): Promise<void> => {
   try {
-    const { type, payload, studentAnswer, defaultMark, partialCredit, questionContent, subject, topic } = req.body;
+    const { type, payload, studentAnswer, defaultMark, partialCredit, gradingMode, questionContent, subject, topic } = req.body;
     if (!type || !QUESTION_TYPES.includes(type)) {
       res.status(400).json({ message: "Valid question type is required" });
       return;
@@ -686,8 +688,11 @@ export const aiEvaluateAnswer = async (
       res.status(400).json({ message: "studentAnswer is required" });
       return;
     }
+    const validatedGradingMode: "static" | "ai" =
+      gradingMode === "ai" ? "ai" : "static";
     const result = await evaluateAnswer({
       type, payload, studentAnswer, defaultMark, partialCredit,
+      gradingMode: validatedGradingMode,
       questionContent, subject, topic,
     });
     res.status(200).json(result);
