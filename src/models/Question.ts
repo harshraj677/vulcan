@@ -75,8 +75,8 @@ export interface IQuestionHint {
 // --- Main Question interface ---
 
 export interface IQuestion extends Document {
-  tenantId: Types.ObjectId;
-  bankId: Types.ObjectId;
+  tenantId: string;
+  bankId: string;
   folderId?: Types.ObjectId;
   type: QuestionType;
   content: string; // HTML from TipTap editor
@@ -138,13 +138,20 @@ const hintSchema = new Schema(
 
 const questionSchema = new Schema<IQuestion>(
   {
+    // tenantId and bankId stay as String to match QuestionBank/
+    // QuestionFolder which use String tenantId, and to match the
+    // application-level "default" sentinel value used for the single-
+    // tenant deployment. Switching these to ObjectId broke creates with
+    // "Cast to ObjectId failed for value 'default'". If multi-tenant
+    // ObjectId references are needed later, all four models + every
+    // controller that constructs filters need to migrate together.
     tenantId: {
-      type: Schema.Types.ObjectId,
+      type: String,
       required: [true, "Tenant ID is required"],
       index: true,
     },
     bankId: {
-      type: Schema.Types.ObjectId,
+      type: String,
       required: [true, "Question Bank ID is required"],
       index: true,
     },
