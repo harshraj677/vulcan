@@ -1081,11 +1081,13 @@ export const addSingleUserToPod = async (
         pod.assignedLicenses = (pod.assignedLicenses || 0) + licenses;
       }
 
-      if (pod.type === "private") {
-        await sendPrivatePodRegistrationEmail(email, token, pod.name);
-      } else {
-        await sendPodUserInviteEmail(email, token, pod.name);
-      }
+      // ✅ Fire-and-forget email sending (non-blocking) - failures won't crash the endpoint
+      const emailFn = pod.type === "private"
+        ? () => sendPrivatePodRegistrationEmail(email, token, pod.name)
+        : () => sendPodUserInviteEmail(email, token, pod.name);
+      emailFn().catch((err) => {
+        console.error(`⚠️ Failed to send invite email to ${email}:`, err?.message || err);
+      });
 
       pod.invitedUsers = pod.invitedUsers || [];
       pod.invitedUsers.push({
@@ -1139,11 +1141,14 @@ export const addSingleUserToPod = async (
       }
 
 
-      await sendEmail(
+      // ✅ Fire-and-forget email sending (non-blocking) - failures won't crash the endpoint
+      sendEmail(
         email,
         "You've been added to a new pod",
         `Hello,\n\nYou've been added to the pod "${pod.name}". Please log in to your account to continue.\n\nThank you.`
-      );
+      ).catch((err) => {
+        console.error(`⚠️ Failed to send notification email to ${email}:`, err?.message || err);
+      });
     }
 
     await pod.save();
@@ -1161,9 +1166,19 @@ export const addSingleUserToPod = async (
       podId: pod._id,
       userId: user?._id,
     });
-  } catch (error) {
-    console.error("❌ Error adding single user to pod:", error);
-    res.status(500).json({ message: "Internal server error." });
+  } catch (error: any) {
+    console.error("❌ Error adding single user to pod:", error?.message || error);
+    console.error("❌ Full error stack:", error?.stack);
+    
+    // Provide more specific error messages for known issues
+    if (error?.code === 11000) {
+      res.status(400).json({ message: "A user with this email already exists." });
+    } else if (error?.name === 'ValidationError') {
+      const messages = Object.values(error.errors || {}).map((e: any) => e.message).join(', ');
+      res.status(400).json({ message: `Validation error: ${messages}` });
+    } else {
+      res.status(500).json({ message: "Internal server error." });
+    }
   }
 };
 
