@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { Question } from "../models/Question.js";
+import { QuestionFolder } from "../models/QuestionFolder.js";
 import { QuestionVersion } from "../models/QuestionVersion.js";
 import { validatePayload } from "../services/question.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
@@ -697,7 +698,20 @@ export const aiEvaluateAnswer = async (
 };
 
 // ========== POST /api/questions/:id/duplicate ==========
-// Moodle-style: clone a question, append "(copy)" to idNumber
+// POST /api/questions/:id/duplicate
+//
+// Body (all optional):
+//   targetFolderId?: string  — destination folder. Defaults to source folder.
+//   inheritStatus?: boolean  — when true (default), copy keeps source's status
+//                              ("ready" stays live, no re-approval). When false,
+//                              copy lands as "draft" needing review.
+//   nameSuffix?:    string   — appended to idNumber. Default "-COPY".
+//                              If the source already ends with -COPY, we add "-2",
+//                              "-3" etc to keep ids readable.
+//
+// Earlier behaviour forced status="draft" on every duplicate, which made copies
+// invisible to students and required a re-approval round trip even though the
+// source was already approved. New default inherits the source's status.
 export const duplicateQuestion = async (
   req: Request,
   res: Response
@@ -710,12 +724,49 @@ export const duplicateQuestion = async (
       return;
     }
 
-    const { _id, createdAt, updatedAt, __v, ...rest } = original as any;
+    const { targetFolderId, inheritStatus = true, nameSuffix } = req.body || {};
+
+    // Validate target folder if provided
+    let folderId: any = original.folderId || null;
+    if (typeof targetFolderId === "string" && targetFolderId.trim()) {
+      const folder = await QuestionFolder.findById(targetFolderId);
+      if (!folder) {
+        res.status(404).json({ message: "Target folder not found" });
+        return;
+      }
+      // Same-bank guard — copying across banks is rare and risks orphaned
+      // tenant scoping. Block until there's a deliberate cross-bank flow.
+      if (String(folder.bankId) !== String(original.bankId)) {
+        res.status(400).json({ message: "Target folder must be in the same bank as the source question" });
+        return;
+      }
+      folderId = folder._id;
+    }
+
+    // ID-number suffix that doesn't compound infinitely on repeated copies.
+    // "JEEPHYMECH01" -> "JEEPHYMECH01-COPY"
+    // "JEEPHYMECH01-COPY" + duplicate -> "JEEPHYMECH01-COPY-2"
+    // "JEEPHYMECH01-COPY-2" + duplicate -> "JEEPHYMECH01-COPY-3"
+    const suffix = typeof nameSuffix === "string" && nameSuffix.trim() ? nameSuffix : "-COPY";
+    let newIdNumber: string | null = null;
+    if (original.idNumber) {
+      const m = original.idNumber.match(/^(.*?-COPY)(?:-(\d+))?$/);
+      if (m) {
+        const base = m[1];
+        const n = m[2] ? parseInt(m[2], 10) + 1 : 2;
+        newIdNumber = `${base}-${n}`;
+      } else {
+        newIdNumber = `${original.idNumber}${suffix}`;
+      }
+    }
+
+    const { _id, createdAt, updatedAt, __v, deletedAt, deletedBy, deletionReason, deletionId, purgeAfter, ...rest } = original as any;
     const duplicated = await Question.create({
       ...rest,
-      idNumber: original.idNumber ? `${original.idNumber}-COPY` : null,
+      folderId,
+      idNumber: newIdNumber,
       version: 1,
-      status: "draft",
+      status: inheritStatus ? (original.status || "ready") : "draft",
       createdBy: req.account?._id,
       updatedBy: null,
     });
