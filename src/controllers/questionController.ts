@@ -396,12 +396,14 @@ export const bulkImportQuestions = async (
   res: Response
 ): Promise<void> => {
   try {
-    const { tenantId, bankId, questions: questionsData, dryRun } = req.body;
+    const { tenantId, bankId, folderId, questions: questionsData, dryRun, status } = req.body;
 
     if (!Array.isArray(questionsData) || questionsData.length === 0) {
       res.status(400).json({ message: "Questions array is required and must not be empty" });
       return;
     }
+    const importStatus: "draft" | "ready" =
+      status === "ready" ? "ready" : "draft";
 
     const results = {
       total: questionsData.length,
@@ -457,6 +459,7 @@ export const bulkImportQuestions = async (
         _rowIndex: i,
         tenantId,
         bankId,
+        folderId: folderId || null,
         type,
         content,
         payload: q.payload,
@@ -469,6 +472,8 @@ export const bulkImportQuestions = async (
         media: [],
         source: q.source || "JSON_IMPORT",
         isActive: true,
+        status: importStatus,
+        explanation: typeof q?.explanation === "string" ? q.explanation : "",
         version: 1,
         createdBy: req.account?._id,
       });
