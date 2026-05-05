@@ -79,6 +79,10 @@ export interface IQuestion extends Document {
   bankId: string;
   folderId?: Types.ObjectId;
   type: QuestionType;
+  // Short student-facing instruction shown above the stem (e.g. "Choose
+  // the correct option", "Show your work"). Optional; admin UI defaults
+  // it per type at create-time.
+  instructions?: string;
   content: string; // HTML from TipTap editor
   payload: QuestionPayload;
   difficulty: DifficultyLevel;
@@ -183,6 +187,11 @@ const questionSchema = new Schema<IQuestion>(
         message: "Invalid question type: {VALUE}",
       },
       required: [true, "Question type is required"],
+    },
+    instructions: {
+      type: String,
+      default: "",
+      trim: true,
     },
     content: {
       type: String,

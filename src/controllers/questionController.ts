@@ -44,6 +44,7 @@ export const createQuestion = async (
       status,
       idNumber,
       gradingMode,
+      instructions,
     } = req.body;
 
     // Validate question type
@@ -131,6 +132,7 @@ export const createQuestion = async (
       bankId,
       folderId: folderId || null,
       type,
+      instructions: typeof instructions === "string" ? instructions : "",
       content,
       payload,
       difficulty,
@@ -308,7 +310,7 @@ export const updateQuestion = async (
 
     // Apply updates
     const allowedFields = [
-      "type", "content", "payload", "difficulty", "bloomLevel",
+      "type", "instructions", "content", "payload", "difficulty", "bloomLevel",
       "subject", "topic", "subtopic", "tags", "isActive",
       "folderId", // allow moving questions between folders
       // Moodle-inspired
