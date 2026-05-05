@@ -516,6 +516,23 @@ function validateCaseStudy(payload: Record<string, any>): string | null {
     if (!sq.payload || typeof sq.payload !== "object") {
       return `Sub-question ${i + 1}: missing 'payload' object`;
     }
+    // Marks: optional, but must be a non-negative number with at most one
+    // decimal place if provided. Default is 1 mark per sub-question. Half-
+    // mark increments (0.5) are common in CBSE/state boards.
+    if (sq.marks !== undefined) {
+      if (typeof sq.marks !== "number" || Number.isNaN(sq.marks) || sq.marks < 0) {
+        return `Sub-question ${i + 1}: 'marks' must be a non-negative number`;
+      }
+      // Reject anything finer than 0.5 (so 1, 1.5, 2 are OK; 1.25 isn't).
+      if (Math.round(sq.marks * 2) !== sq.marks * 2) {
+        return `Sub-question ${i + 1}: 'marks' must be a multiple of 0.5`;
+      }
+    }
+    // Bonus: optional. Bonus sub-questions earn extra credit but don't
+    // count against the parent's marks cap (validated in C02).
+    if (sq.bonus !== undefined && typeof sq.bonus !== "boolean") {
+      return `Sub-question ${i + 1}: 'bonus' must be a boolean if provided`;
+    }
     // Recursively validate the sub-question's payload using the same validators
     const err = validatePayload(sq.type, sq.payload);
     if (err) {
