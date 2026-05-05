@@ -103,9 +103,9 @@ export const loginAdmin = async (
     }
 
     // Look up the pod managed by this admin
-    const managedPod = await Pod.findOne({ 
-      managedBy: admin._id, 
-      isDeleted: false 
+    const managedPod = await Pod.findOne({
+      managedBy: admin._id,
+      isDeleted: false
     });
     console.log(admin);
 
@@ -161,7 +161,7 @@ export const loginAdmin = async (
         roleName: (admin.role as any)?.name || null,
       },
       process.env.JWT_SECRET as string,
-      { expiresIn: "1h" }
+      { expiresIn: "24h" }
     );
 
     const refreshToken = jwt.sign(
@@ -764,7 +764,7 @@ export const refreshTokenAdmin = async (
         role: admin.role,
       },
       process.env.JWT_SECRET as string,
-      { expiresIn: "1h" }
+      { expiresIn: "24h" }
     );
 
     const newRefreshToken = jwt.sign(
@@ -864,9 +864,9 @@ export const getCurrentAdmin = async (
     }
 
     // Look up the pod managed by this admin
-    const managedPod = await Pod.findOne({ 
-      managedBy: admin._id, 
-      isDeleted: false 
+    const managedPod = await Pod.findOne({
+      managedBy: admin._id,
+      isDeleted: false
     });
 
     res.status(200).json({
