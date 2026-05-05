@@ -543,6 +543,29 @@ function validateCaseStudy(payload: Record<string, any>): string | null {
   return null;
 }
 
+// Validates that the case-study sub-question marks add up to the parent's
+// total. Bonus sub-questions are excluded from the cap — they earn extra
+// credit on top of the configured total. Returns null on OK, otherwise a
+// human-friendly error string ready for the API response.
+//
+// Called from createQuestion/updateQuestion *after* validatePayload has
+// confirmed the basic shape (so we can trust subQuestions is an array).
+export function validateCaseStudyMarksCap(
+  parentMarks: number | undefined,
+  subQuestions: Array<{ marks?: number; bonus?: boolean }>,
+): string | null {
+  if (typeof parentMarks !== "number" || parentMarks <= 0) return null;
+  let used = 0;
+  for (const sq of subQuestions) {
+    if (sq?.bonus) continue;
+    used += typeof sq?.marks === "number" ? sq.marks : 1;
+  }
+  if (used > parentMarks + 1e-6) {
+    return `Sub-question marks (${used}) exceed the parent question's marks (${parentMarks}). Mark some sub-questions as 'bonus' or reduce their marks.`;
+  }
+  return null;
+}
+
 // --- AUDIO_RESPONSE: prompt + duration limit ---
 
 function validateAudioResponse(payload: Record<string, any>): string | null {

@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { Question } from "../models/Question.js";
 import { QuestionFolder } from "../models/QuestionFolder.js";
 import { QuestionVersion } from "../models/QuestionVersion.js";
-import { validatePayload } from "../services/question.service.js";
+import { validatePayload, validateCaseStudyMarksCap } from "../services/question.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
 import { generateExplanation } from "../services/geminiExplain.service.js";
 import { gradeFreeResponse } from "../services/geminiGrade.service.js";
@@ -70,6 +70,20 @@ export const createQuestion = async (
     if (payloadError) {
       res.status(400).json({ message: `Payload validation failed: ${payloadError}` });
       return;
+    }
+
+    // Case study: sum of non-bonus sub-question marks must not exceed the
+    // parent question's defaultMark. Caps enforced server-side so the rule
+    // survives any client that bypasses the editor (bulk import, API calls).
+    if (type === "CASE_STUDY") {
+      const capError = validateCaseStudyMarksCap(
+        typeof defaultMark === "number" ? defaultMark : 1,
+        Array.isArray(payload?.subQuestions) ? payload.subQuestions : [],
+      );
+      if (capError) {
+        res.status(400).json({ message: capError });
+        return;
+      }
     }
 
     // Validate Moodle-inspired fields
@@ -286,6 +300,22 @@ export const updateQuestion = async (
       const payloadError = validatePayload(newType, newPayload);
       if (payloadError) {
         res.status(400).json({ message: `Payload validation failed: ${payloadError}` });
+        return;
+      }
+    }
+    // Re-check the case-study marks cap whenever the parent's marks or the
+    // sub-question array could have moved. Use whichever's been updated,
+    // falling back to the saved values.
+    if (newType === "CASE_STUDY") {
+      const newDefaultMark = typeof updates.defaultMark === "number"
+        ? updates.defaultMark
+        : (typeof question.defaultMark === "number" ? question.defaultMark : 1);
+      const capError = validateCaseStudyMarksCap(
+        newDefaultMark,
+        Array.isArray(newPayload?.subQuestions) ? newPayload.subQuestions : [],
+      );
+      if (capError) {
+        res.status(400).json({ message: capError });
         return;
       }
     }
