@@ -422,7 +422,36 @@ export const getQuestionVersions = async (
 };
 
 // ========== #Q12: POST /api/questions/bulk-import ==========
-
+//
+// Body shape:
+//   {
+//     tenantId:  string                 — multi-tenant key (default "default")
+//     bankId:    string                 — destination bank
+//     folderId?: string                 — destination folder (else bank root)
+//     status?:   "draft" | "ready"      — default "draft"
+//     dryRun?:   boolean                — only validate, don't insert
+//     questions: Array<{
+//       type:        string             — MCQ / TRUE_FALSE / FILL_BLANK / NUMERICAL / …
+//       content:     string             — HTML stem
+//       payload:     object             — type-specific
+//       difficulty:  1..5
+//       defaultMark?: number            — multiple of 0.5, default 1
+//       subject:     string
+//       topic:       string
+//       subtopic?:   string
+//       instructions?: string           — student-facing prompt above the stem
+//       explanation?: string            — shown after attempt
+//       tags?:       string[] | string  — array OR ; / , -separated string
+//       bloomLevel?: string
+//       source?:     string             — provenance label, default JSON_IMPORT
+//     }>
+//   }
+//
+// Frontend importers (Excel parser, Paste parser, AI fallback) all
+// produce questions in this shape, so they share the same endpoint.
+// The server normalises tags / defaultMark / instructions before
+// passing rows to Mongo so any of the three sources behaves
+// identically server-side.
 export const bulkImportQuestions = async (
   req: Request,
   res: Response
