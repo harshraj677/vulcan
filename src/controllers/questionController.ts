@@ -493,6 +493,11 @@ export const bulkImportQuestions = async (
         bankId,
         folderId: folderId || null,
         type,
+        // Per-row instructions field. Excel/Paste importers fill this
+        // with the type-default ("Choose the correct option" etc.); a
+        // teacher who wants a custom instruction can edit it after
+        // import. Falls back to empty string for legacy clients.
+        instructions: typeof q?.instructions === "string" ? q.instructions : "",
         content,
         payload: q.payload,
         difficulty,
@@ -500,7 +505,23 @@ export const bulkImportQuestions = async (
         subject,
         topic,
         subtopic: typeof q?.subtopic === "string" && q.subtopic.trim() ? q.subtopic.trim() : null,
-        tags: q.tags || [],
+        // Tags can arrive as an array (already split by the importers)
+        // or as a semicolon/comma string (from a CSV path). Normalise
+        // here so Mongo always sees an array of trimmed non-empty
+        // strings.
+        tags: Array.isArray(q.tags)
+          ? q.tags.map((t: any) => (typeof t === "string" ? t.trim() : "")).filter((t: string) => t.length > 0)
+          : (typeof q.tags === "string"
+              ? q.tags.split(/[;,]/).map((t: string) => t.trim()).filter(Boolean)
+              : []),
+        // Per-row marks — multiple of 0.5 (validated by the marks
+        // schema check below). Default 1 to match the manual create
+        // path's default.
+        defaultMark: (() => {
+          const m = Number(q?.defaultMark);
+          if (!Number.isFinite(m) || m < 0) return 1;
+          return Math.round(m * 2) / 2;
+        })(),
         media: [],
         source: q.source || "JSON_IMPORT",
         isActive: true,
