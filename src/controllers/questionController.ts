@@ -456,25 +456,35 @@ export const bulkImportQuestions = async (
       const topic = typeof q?.topic === "string" ? q.topic.trim() : "";
       const difficulty = Number(q?.difficulty);
 
-      // Basic field check
+      // Basic field check — error messages mirror the wording the
+      // frontend's row-level UI uses so a row that fails server-side
+      // validation reads identically to the same row failing in the
+      // client preview pane.
       if (!type || !QUESTION_TYPES.includes(type)) {
         results.invalid++;
-        results.errors.push({ index: i, error: `Invalid or missing question type` });
+        results.errors.push({ index: i, error: `Type "${q?.type ?? "(empty)"}" is not a recognised question type` });
         continue;
       }
       if (!content) {
         results.invalid++;
-        results.errors.push({ index: i, error: "Missing question content" });
+        results.errors.push({ index: i, error: "Question text is empty" });
         continue;
       }
       if (!DIFFICULTY_LEVELS.includes(difficulty as any)) {
         results.invalid++;
-        results.errors.push({ index: i, error: "Invalid difficulty (must be 1-5)" });
+        results.errors.push({ index: i, error: `Difficulty ${q?.difficulty ?? "(empty)"} is outside 1–5` });
         continue;
       }
       if (!subject || !topic) {
         results.invalid++;
-        results.errors.push({ index: i, error: "Missing subject or topic" });
+        results.errors.push({
+          index: i,
+          error: !subject && !topic
+            ? "Subject and Topic are both empty"
+            : !subject
+              ? "Subject is empty"
+              : "Topic is empty",
+        });
         continue;
       }
 
