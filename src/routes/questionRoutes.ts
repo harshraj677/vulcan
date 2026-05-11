@@ -29,6 +29,8 @@ import {
   listJobs,
 } from "../controllers/aiGenerateController.js";
 
+import { aiExtract } from "../controllers/aiExtractController.js";
+
 import { protect } from "../middlewares/authMiddleware.js";
 import { requireAdmin } from "../middlewares/adminMiddleware.js";
 
@@ -101,6 +103,27 @@ const pdfUpload = multer({
 router.post("/ai-generate", pdfUpload as any, aiGenerate as RequestHandler);
 router.get("/ai-generate", listJobs as RequestHandler);
 router.get("/ai-generate/:jobId", getJobStatus as RequestHandler);
+
+// AI Extract — read a PDF / image and return the questions it CONTAINS
+// verbatim (different from ai-generate which creates new ones from a topic).
+// Used by the Bulk Import → PDF tab. Gemini multimodal handles text PDFs,
+// scanned PDFs, and images in one call.
+const extractUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 }, // 15MB — leaves headroom for base64 inflation under Gemini's 20MB inline cap
+  fileFilter: (_req, file, cb) => {
+    const ok = [
+      "application/pdf",
+      "image/png",
+      "image/jpeg",
+      "image/jpg",
+      "image/webp",
+    ];
+    if (ok.includes(file.mimetype)) cb(null, true);
+    else cb(new Error("Only PDF or image files (PNG, JPG, WEBP) are accepted"));
+  },
+}).single("file");
+router.post("/ai-extract", extractUpload as any, aiExtract as RequestHandler);
 
 // CRUD (generic :id routes last)
 router.post("/", upload as any, createQuestion as RequestHandler);
