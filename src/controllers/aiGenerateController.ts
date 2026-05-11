@@ -48,6 +48,12 @@ export interface GenerateGroup {
   type: string;
   difficulty: number;
   bloomLevels?: string[];
+  // Per-group marking. defaultMark = absolute points for correct;
+  // negativeMark = absolute points deducted for wrong (JEE-style).
+  // Converted to a 0-1 penalty fraction (negativeMark/defaultMark)
+  // when each question is saved to satisfy the Mongoose schema.
+  defaultMark?: number;
+  negativeMark?: number;
 }
 
 async function callGeminiAPI(
@@ -234,6 +240,22 @@ async function runInlineGeneration(params: {
   // fallback; if there are no groups (shouldn't happen) we use 3.
   const defaultDifficulty = groups[0]?.difficulty ?? 3;
 
+  // Build a parallel array that maps each generated question's index to
+  // the group it came from. Gemini doesn't echo back which group produced
+  // a row, but its prompt asks for them in group order — so the i-th
+  // question belongs to whichever group is still "spending" its count.
+  // If Gemini returns more or fewer than requested, we clamp to the last
+  // group rather than crash.
+  const groupForIndex = (i: number): GenerateGroup => {
+    let cursor = 0;
+    for (const g of groups) {
+      const cnt = Math.max(0, g.count || 0);
+      if (i < cursor + cnt) return g;
+      cursor += cnt;
+    }
+    return groups[groups.length - 1] || groups[0]!;
+  };
+
   try {
     await AIGenerationJob.findOneAndUpdate({ jobId }, { status: "processing" });
 
@@ -260,6 +282,16 @@ async function runInlineGeneration(params: {
         continue;
       }
 
+      // Per-group marking → schema fields. `penalty` is stored as a 0-1
+      // fraction (Moodle convention); we convert from the absolute
+      // negativeMark the teacher entered.
+      const g = groupForIndex(i);
+      const defaultMark = typeof g.defaultMark === "number" && g.defaultMark >= 0 ? g.defaultMark : 1;
+      const negativeMark = typeof g.negativeMark === "number" && g.negativeMark >= 0 ? g.negativeMark : 0;
+      const penalty = defaultMark > 0
+        ? Math.max(0, Math.min(1, negativeMark / defaultMark))
+        : 0;
+
       // Saved as DRAFT (status="draft") rather than soft-deleted
       // (isActive=false). Drafts stay visible to admins for approval —
       // students don't see them until status flips to "ready".
@@ -277,6 +309,8 @@ async function runInlineGeneration(params: {
         subtopic: q.subtopic || null,
         tags: q.tags || [],
         media: [],
+        defaultMark,
+        penalty,
         source: "AI_GENERATED",
         isActive: true,
         status: "draft",
