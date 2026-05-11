@@ -113,6 +113,25 @@ Output schema — return a JSON ARRAY where each object has:
   - ESSAY: { "minWords": 100, "maxWords": 500, "sampleAnswer": "..." }
   - ASSERTION_REASON: { "assertion": "...", "reason": "...", "optionCount": 4, "correctOption": "A"|"B"|"C"|"D" }
   - CODE_TRACING: { "language": "python", "code": "...", "expectedOutput": "..." }
+  - TABLE: {
+      "headers": ["Col 1", "Col 2", ...] (min 1 non-empty string),
+      "rows": [["cell", "cell", ...], ...] (min 1 row; every row length === headers.length),
+      "answerType": "cell_fill",
+      "blanks": [{ "row": 0, "col": 1, "acceptedAnswers": ["…", "…"] }, ...]
+        — row is 0..rows.length-1 (or -1 for a header blank); col is 0..headers.length-1; min 1 blank
+    }
+  - CODING: { "language": "python", "starterCode": "...", "solutionCode": "...", "timeLimitSeconds": 5,
+              "testCases": [{ "input": "...", "expectedOutput": "...", "isHidden": false }, ...] (min 1) }
+  - PROOF: { "given": "...", "toProve": "...", "partialCredit": true,
+             "steps": [{ "statement": "...", "reason": "...", "isHidden": false }, ...] (min 2; at least 1 isHidden=true) }
+  - AUDIO_RESPONSE: { "maxDurationSeconds": 120, "gradingInstructions": "..." }
+  - CASE_STUDY: {
+      "passage": "..." (min 10 chars — the shared stem),
+      "subQuestions": [{ "type": "MCQ"|"MSQ"|"TRUE_FALSE"|"FILL_BLANK"|"NUMERICAL"|"SHORT_ANSWER"|"ESSAY"|"ORDER"|"ASSERTION_REASON"|"CODE_TRACING",
+                          "content": "...",
+                          "payload": { /* shape from this list above for the picked type */ },
+                          "marks": 1 }, ...] (min 1)
+    }
 
 Return ONLY a JSON array. No markdown fences, no preamble.
 

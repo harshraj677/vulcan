@@ -213,10 +213,16 @@ function validateAssertionReason(payload: Record<string, any>): string | null {
   return null;
 }
 
-// --- TABLE: data grid + essay/short-answer response. Used for IELTS/
-// TOEFL Writing Task 1 style prompts where the student describes a table ---
+// --- TABLE: data grid + per-mode response.
+// answerType controls how the question is graded:
+//   - cell_fill    : student fills empty cells; graded per-blank
+//                    (header blanks use row = -1 sentinel)
+//   - sub_questions: table acts as stimulus; one or more sub-questions
+//                    follow (mini case-study anchored to a table)
+//   - essay        : legacy — student writes a rubric-graded description
+//   - short_answer : legacy — keyword check against student's prose
 function validateTable(payload: Record<string, any>): string | null {
-  const { headers, rows, answerType } = payload;
+  const { headers, rows, answerType, blanks, subQuestions } = payload;
   if (!Array.isArray(headers) || headers.length < 1) {
     return "TABLE payload must have a 'headers' array with at least 1 column";
   }
@@ -235,8 +241,48 @@ function validateTable(payload: Record<string, any>): string | null {
       return `TABLE row ${i + 1} has ${row.length} cells but the header has ${headers.length} columns`;
     }
   }
-  if (answerType && answerType !== "essay" && answerType !== "short_answer") {
-    return "TABLE 'answerType' must be 'essay' or 'short_answer'";
+  const mode = answerType ?? "cell_fill";
+  if (!["cell_fill", "sub_questions", "essay", "short_answer"].includes(mode)) {
+    return "TABLE 'answerType' must be 'cell_fill', 'sub_questions', 'essay', or 'short_answer'";
+  }
+  if (mode === "cell_fill") {
+    if (!Array.isArray(blanks) || blanks.length < 1) {
+      return "TABLE cell_fill mode needs at least one blank cell";
+    }
+    for (let i = 0; i < blanks.length; i++) {
+      const b = blanks[i];
+      if (!b || typeof b !== "object") {
+        return `TABLE blank ${i + 1} must be an object with row, col, acceptedAnswers`;
+      }
+      // row = -1 is the sentinel for header blanks; body blanks are 0..rows.length-1.
+      if (!Number.isInteger(b.row) || b.row < -1 || b.row >= rows.length) {
+        return `TABLE blank ${i + 1} has row ${b.row} but valid rows are -1 (header) or 0..${rows.length - 1}`;
+      }
+      if (!Number.isInteger(b.col) || b.col < 0 || b.col >= headers.length) {
+        return `TABLE blank ${i + 1} has col ${b.col} but valid cols are 0..${headers.length - 1}`;
+      }
+      if (!Array.isArray(b.acceptedAnswers) || b.acceptedAnswers.length < 1
+          || b.acceptedAnswers.some((a: any) => typeof a !== "string" || !a.trim())) {
+        return `TABLE blank ${i + 1} needs at least one non-empty accepted answer`;
+      }
+    }
+  }
+  if (mode === "sub_questions") {
+    if (!Array.isArray(subQuestions) || subQuestions.length < 1) {
+      return "TABLE sub_questions mode needs at least one sub-question";
+    }
+    for (let i = 0; i < subQuestions.length; i++) {
+      const sq = subQuestions[i];
+      if (!sq || typeof sq !== "object") {
+        return `TABLE sub-question ${i + 1} must be an object`;
+      }
+      if (typeof sq.type !== "string" || !sq.type.trim()) {
+        return `TABLE sub-question ${i + 1} needs a type`;
+      }
+      if (typeof sq.content !== "string" || !sq.content.trim()) {
+        return `TABLE sub-question ${i + 1} needs content`;
+      }
+    }
   }
   return null;
 }
