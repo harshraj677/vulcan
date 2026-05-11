@@ -524,9 +524,122 @@ async function evalEssay(req: EvaluateRequest, maxScore: number): Promise<Evalua
 }
 
 async function evalTable(req: EvaluateRequest, maxScore: number): Promise<EvaluationResult> {
+  // Mode flag, defaults to cell_fill (the modern path). Legacy questions
+  // saved before the rewrite carry "essay" or "short_answer" and continue
+  // to grade via their original code paths below.
+  const mode: string = req.payload?.answerType ?? "cell_fill";
+
+  // ---- cell_fill: per-blank exact/fuzzy match against acceptedAnswers ----
+  // Student answers arrive as { blankAnswers: { "r-c": "value", ... } } —
+  // the StudentPreviewModal keys each blank by row-col. Header blanks use
+  // row = -1 as the sentinel (matches the admin's schema refine).
+  if (mode === "cell_fill") {
+    const blanks: Array<{
+      row: number; col: number;
+      acceptedAnswers: string[];
+      caseSensitive?: boolean;
+    }> = Array.isArray(req.payload?.blanks) ? req.payload.blanks : [];
+    if (blanks.length === 0) {
+      return deferred(maxScore, "No blanks defined on this table — can't auto-grade.");
+    }
+    const headers: string[] = Array.isArray(req.payload?.headers) ? req.payload.headers : [];
+    const ans = req.studentAnswer;
+    const blankAnswers: Record<string, string> =
+      ans && typeof ans === "object" && ans.blankAnswers && typeof ans.blankAnswers === "object"
+        ? ans.blankAnswers
+        : (typeof ans === "object" && ans !== null ? ans : {});
+
+    let correct = 0;
+    const perItem: EvaluationResult["perItem"] = [];
+    for (const b of blanks) {
+      const key = `${b.row}-${b.col}`;
+      const studentRaw = String(blankAnswers[key] ?? "");
+      const accepted = Array.isArray(b.acceptedAnswers) ? b.acceptedAnswers : [];
+      // Per-blank case-sensitivity: when true, exact-trim compare; when
+      // false (the common case), fall back to normaliseText so "26 %" and
+      // "26%" both pass.
+      const match = b.caseSensitive
+        ? accepted.some((a) => String(a).trim() === studentRaw.trim())
+        : accepted.some((a) => normaliseText(String(a)) === normaliseText(studentRaw));
+      if (match) correct++;
+      // Label header blanks distinctly so the report makes sense; body
+      // blanks reference the column header for orientation.
+      const colHeader = headers[b.col] || `Col ${b.col + 1}`;
+      const label = b.row === -1 ? `Header "${colHeader}"` : `R${b.row + 1} / ${colHeader}`;
+      perItem.push({
+        label,
+        correct: match,
+        expected: accepted.join(" | "),
+        got: studentRaw || "(blank)",
+        points: match ? 1 : 0,
+      });
+    }
+    const score = (correct / blanks.length) * maxScore;
+    return partial(score, maxScore,
+      `${correct} of ${blanks.length} blanks correct.`, perItem, "fuzzy");
+  }
+
+  // ---- sub_questions: table acts as stimulus; grade each sub-Q ----
+  // Same dispatch pattern as evalCaseStudy. Student answers arrive as
+  // { subAnswers: [...] } — one entry per sub-Q in declaration order.
+  if (mode === "sub_questions") {
+    const subQs: Array<{ type: string; payload: any; defaultMark?: number; content?: string; bonus?: boolean }> =
+      Array.isArray(req.payload?.subQuestions) ? req.payload.subQuestions : [];
+    if (subQs.length === 0) {
+      return deferred(maxScore, "No sub-questions on this table — can't grade.");
+    }
+    const ans = req.studentAnswer;
+    const subAnswers: any[] = Array.isArray(ans?.subAnswers) ? ans.subAnswers
+      : Array.isArray(ans) ? ans : [];
+
+    let totalAchieved = 0;
+    let totalAvailable = 0;
+    let bonusAchieved = 0;
+    const perItem: EvaluationResult["perItem"] = [];
+    let anyNeedsReview = false;
+    for (let i = 0; i < subQs.length; i++) {
+      const sub = subQs[i];
+      if (!sub) continue;
+      const subMax = typeof sub.defaultMark === "number" && sub.defaultMark > 0 ? sub.defaultMark : 1;
+      const subReq: EvaluateRequest = {
+        type: sub.type as QuestionType,
+        payload: sub.payload,
+        studentAnswer: subAnswers[i],
+        defaultMark: subMax,
+      };
+      if (sub.content !== undefined) subReq.questionContent = sub.content;
+      if (req.subject !== undefined) subReq.subject = req.subject;
+      if (req.topic !== undefined) subReq.topic = req.topic;
+      const result = await evaluateAnswer(subReq);
+      if (sub.bonus) {
+        bonusAchieved += result.score;
+      } else {
+        totalAchieved += result.score;
+        totalAvailable += subMax;
+      }
+      if (result.needsReview) anyNeedsReview = true;
+      perItem.push({
+        label: `Q${i + 1} (${sub.type})${sub.bonus ? " [bonus]" : ""}`,
+        correct: result.isCorrect,
+        points: result.score,
+        expected: String(subMax),
+        got: String(result.score),
+      });
+    }
+    // Bonus marks add on top — they can push the score above 100% of the
+    // non-bonus pool but never above maxScore. partial() clamps for us.
+    const baseScore = totalAvailable > 0 ? (totalAchieved / totalAvailable) * maxScore : 0;
+    const finalScore = baseScore + bonusAchieved;
+    const out = partial(finalScore, maxScore,
+      `${perItem.filter((p) => p.correct).length} of ${perItem.length} sub-questions correct.`,
+      perItem);
+    if (anyNeedsReview) out.needsReview = true;
+    return out;
+  }
+
+  // ---- legacy essay / short_answer modes ----
   const studentAnswer: string = String(typeof req.studentAnswer === "string" ? req.studentAnswer : req.studentAnswer?.answer ?? "");
-  const isEssay = (req.payload?.answerType ?? "essay") === "essay";
-  if (isEssay) {
+  if (mode === "essay") {
     const rubric: RubricCriterion[] = req.payload?.rubricCriteria || [];
     if (rubric.length === 0) return deferred(maxScore, "Table-essay needs a rubric.");
     return await aiGrade(req, studentAnswer, rubric, maxScore, "TABLE");
@@ -588,46 +701,72 @@ function allTokensPresent(reference: string, candidate: string): boolean {
 }
 
 async function evalCaseStudy(req: EvaluateRequest, maxScore: number): Promise<EvaluationResult> {
-  const subQs: Array<{ type: string; payload: any; defaultMark?: number; content?: string }> = req.payload?.subQuestions || [];
+  const subQs: Array<{
+    type: string;
+    payload: any;
+    // `marks` is the canonical field on the admin form; `defaultMark` is
+    // the legacy name kept for back-compat on rows persisted before the
+    // marks-system rewrite. We read either.
+    marks?: number;
+    defaultMark?: number;
+    content?: string;
+    bonus?: boolean;
+  }> = req.payload?.subQuestions || [];
   const ans = req.studentAnswer;
   const subAnswers: any[] = Array.isArray(ans?.subAnswers) ? ans.subAnswers
     : Array.isArray(ans) ? ans : [];
 
-  // Each sub gets its own evaluator. We weight by sub.defaultMark (default 1).
+  // Each sub gets its own evaluator. We weight by the sub's marks
+  // (canonical) or defaultMark (legacy), defaulting to 1. Bonus
+  // sub-questions don't count against the available pool — they earn
+  // extra credit on top, mirroring the admin's marks cap rules.
   let totalAchieved = 0;
   let totalAvailable = 0;
+  let bonusAchieved = 0;
   const perItem: EvaluationResult["perItem"] = [];
   let anyNeedsReview = false;
   for (let i = 0; i < subQs.length; i++) {
     const sub = subQs[i];
     if (!sub) continue;
-    const subMax = typeof sub.defaultMark === "number" && sub.defaultMark > 0 ? sub.defaultMark : 1;
-    totalAvailable += subMax;
+    const subMark = typeof sub.marks === "number" && sub.marks > 0
+      ? sub.marks
+      : (typeof sub.defaultMark === "number" && sub.defaultMark > 0 ? sub.defaultMark : 1);
     // Build the request, only attaching optional fields that are set —
     // exactOptionalPropertyTypes disallows passing `undefined` for optionals.
     const subReq: EvaluateRequest = {
       type: sub.type as QuestionType,
       payload: sub.payload,
       studentAnswer: subAnswers[i],
-      defaultMark: subMax,
+      defaultMark: subMark,
     };
     if (sub.content !== undefined) subReq.questionContent = sub.content;
     if (req.subject !== undefined) subReq.subject = req.subject;
     if (req.topic !== undefined) subReq.topic = req.topic;
     const result = await evaluateAnswer(subReq);
-    totalAchieved += result.score;
+    if (sub.bonus) {
+      bonusAchieved += result.score;
+    } else {
+      totalAchieved += result.score;
+      totalAvailable += subMark;
+    }
     if (result.needsReview) anyNeedsReview = true;
     perItem.push({
-      label: `Q${i + 1} (${sub.type})`,
+      label: `Q${i + 1} (${sub.type})${sub.bonus ? " [bonus]" : ""}`,
       correct: result.isCorrect,
       points: result.score,
-      expected: String(subMax),
+      expected: String(subMark),
       got: String(result.score),
     });
   }
-  const score = totalAvailable > 0 ? (totalAchieved / totalAvailable) * maxScore : 0;
+  // Scale the non-bonus pool into the parent's maxScore range, then add
+  // any bonus marks on top. partial() clamps the final value to maxScore
+  // so bonus can fill gaps from missed non-bonus questions but never pushes
+  // beyond the question's stated cap.
+  const baseScore = totalAvailable > 0 ? (totalAchieved / totalAvailable) * maxScore : 0;
+  const finalScore = baseScore + bonusAchieved;
   return {
-    ...partial(score, maxScore, `${perItem.filter((p) => p.correct).length} of ${perItem.length} sub-questions fully correct.`, perItem),
+    ...partial(finalScore, maxScore,
+      `${perItem.filter((p) => p.correct).length} of ${perItem.length} sub-questions fully correct.`, perItem),
     needsReview: anyNeedsReview,
     graderType: "ai", // case studies often have AI-graded subs
   };
