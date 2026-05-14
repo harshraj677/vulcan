@@ -742,45 +742,7 @@ export const bulkAddPodUsers = async (
       return;
     }
 
-    // ✅ License validation for bulk upload (regular admins only)
-    if (!admin.isSuperAdmin) {
-      const podTotal = pod.totalLicenses || 0;
-      const podAssigned = pod.assignedLicenses || 0;
-      const podAvailable = Math.max(0, podTotal - podAssigned);
-
-      // Calculate total licenses needed for new users
-      const newUsersLicensesNeeded = newUsers.reduce((sum: number, user: any) => {
-        return sum + (user.licenses || 0);
-      }, 0);
-
-      // Calculate additional licenses needed for existing users
-      const existingUsersLicensesNeeded = await Promise.all(
-        existingUsers.map(async (user: any) => {
-          const existing = await User.findOne({ email: user.email });
-          if (!existing) return 0;
-          const previousLicenses = existing.licenses || 0;
-          const newLicenses = user.licenses || 0;
-          return Math.max(0, newLicenses - previousLicenses);
-        })
-      );
-      const totalExistingLicensesNeeded = existingUsersLicensesNeeded.reduce((sum, val) => sum + val, 0);
-
-      const totalLicensesNeeded = newUsersLicensesNeeded + totalExistingLicensesNeeded;
-
-      if (totalLicensesNeeded > podAvailable) {
-        res.status(400).json({
-          message: `Insufficient licenses in pod. Available: ${podAvailable}, Needed: ${totalLicensesNeeded}. Please reduce license assignments or contact super admin to add more licenses.`,
-          pod: {
-            name: pod.name,
-            totalLicenses: podTotal,
-            assignedLicenses: podAssigned,
-            availableLicenses: podAvailable,
-          },
-          required: totalLicensesNeeded,
-        });
-        return;
-      }
-    }
+    // License checking removed as per user request to allow sub admins to freely assign licenses
 
     const isLocked = pod.type !== "private";
 
@@ -1009,29 +971,7 @@ export const addSingleUserToPod = async (
     });
     const isNewUser = !user;
 
-    // ✅ License validation - Check if pod has enough available licenses
-    // Super admins bypass this check
-    if (licenses && licenses > 0 && !requester.isSuperAdmin) {
-      const podTotal = pod.totalLicenses || 0;
-      const podAssigned = pod.assignedLicenses || 0;
-      const podAvailable = Math.max(0, podTotal - podAssigned);
-      
-      const previousUserLicenses = user?.licenses || 0;
-      const licensesToAssign = isNewUser ? licenses : Math.max(0, licenses - previousUserLicenses);
-      
-      if (licensesToAssign > podAvailable) {
-        res.status(400).json({
-          message: `Insufficient licenses in pod. Available: ${podAvailable}, Requested: ${licensesToAssign}.`,
-          pod: {
-            name: pod.name,
-            totalLicenses: podTotal,
-            assignedLicenses: podAssigned,
-            availableLicenses: podAvailable,
-          },
-        });
-        return;
-      }
-    }
+    // License checking removed to allow sub admins to freely assign licenses
 
     const profession =
       pod.type === "institution"
