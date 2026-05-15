@@ -459,6 +459,11 @@ export const bulkImportQuestions = async (
   try {
     const { tenantId, bankId, folderId, questions: questionsData, dryRun, status } = req.body;
 
+    if (!bankId) {
+      res.status(400).json({ message: "bankId is required" });
+      return;
+    }
+
     if (!Array.isArray(questionsData) || questionsData.length === 0) {
       res.status(400).json({ message: "Questions array is required and must not be empty" });
       return;
