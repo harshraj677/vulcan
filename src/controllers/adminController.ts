@@ -66,7 +66,7 @@ export const loginAdmin = async (
     if (process.env.DEV_MODE === "true") {
       console.log("⚠️ DEV MODE: Mocking login for", email);
 
-      const isSuperAdmin = email === process.env.SUPER_ADMIN_EMAIL || email === "admin@vulcans.com" || email === "dev@admin.com";
+      const isSuperAdmin = email === process.env.SUPER_ADMIN_EMAIL;
 
       const mockAdmin = {
         id: isSuperAdmin ? "dev-super-admin" : "dev-admin",
