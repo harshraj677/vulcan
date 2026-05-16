@@ -742,45 +742,7 @@ export const bulkAddPodUsers = async (
       return;
     }
 
-    // ✅ License validation for bulk upload (regular admins only)
-    if (!admin.isSuperAdmin) {
-      const podTotal = pod.totalLicenses || 0;
-      const podAssigned = pod.assignedLicenses || 0;
-      const podAvailable = Math.max(0, podTotal - podAssigned);
-
-      // Calculate total licenses needed for new users
-      const newUsersLicensesNeeded = newUsers.reduce((sum: number, user: any) => {
-        return sum + (user.licenses || 0);
-      }, 0);
-
-      // Calculate additional licenses needed for existing users
-      const existingUsersLicensesNeeded = await Promise.all(
-        existingUsers.map(async (user: any) => {
-          const existing = await User.findOne({ email: user.email });
-          if (!existing) return 0;
-          const previousLicenses = existing.licenses || 0;
-          const newLicenses = user.licenses || 0;
-          return Math.max(0, newLicenses - previousLicenses);
-        })
-      );
-      const totalExistingLicensesNeeded = existingUsersLicensesNeeded.reduce((sum, val) => sum + val, 0);
-
-      const totalLicensesNeeded = newUsersLicensesNeeded + totalExistingLicensesNeeded;
-
-      if (totalLicensesNeeded > podAvailable) {
-        res.status(400).json({
-          message: `Insufficient licenses in pod. Available: ${podAvailable}, Needed: ${totalLicensesNeeded}. Please reduce license assignments or contact super admin to add more licenses.`,
-          pod: {
-            name: pod.name,
-            totalLicenses: podTotal,
-            assignedLicenses: podAssigned,
-            availableLicenses: podAvailable,
-          },
-          required: totalLicensesNeeded,
-        });
-        return;
-      }
-    }
+    // License checking removed as per user request to allow sub admins to freely assign licenses
 
     const isLocked = pod.type !== "private";
 
@@ -1009,29 +971,7 @@ export const addSingleUserToPod = async (
     });
     const isNewUser = !user;
 
-    // ✅ License validation - Check if pod has enough available licenses
-    // Super admins bypass this check
-    if (licenses && licenses > 0 && !requester.isSuperAdmin) {
-      const podTotal = pod.totalLicenses || 0;
-      const podAssigned = pod.assignedLicenses || 0;
-      const podAvailable = Math.max(0, podTotal - podAssigned);
-      
-      const previousUserLicenses = user?.licenses || 0;
-      const licensesToAssign = isNewUser ? licenses : Math.max(0, licenses - previousUserLicenses);
-      
-      if (licensesToAssign > podAvailable) {
-        res.status(400).json({
-          message: `Insufficient licenses in pod. Available: ${podAvailable}, Requested: ${licensesToAssign}.`,
-          pod: {
-            name: pod.name,
-            totalLicenses: podTotal,
-            assignedLicenses: podAssigned,
-            availableLicenses: podAvailable,
-          },
-        });
-        return;
-      }
-    }
+    // License checking removed to allow sub admins to freely assign licenses
 
     const profession =
       pod.type === "institution"
@@ -1081,11 +1021,13 @@ export const addSingleUserToPod = async (
         pod.assignedLicenses = (pod.assignedLicenses || 0) + licenses;
       }
 
-      if (pod.type === "private") {
-        await sendPrivatePodRegistrationEmail(email, token, pod.name);
-      } else {
-        await sendPodUserInviteEmail(email, token, pod.name);
-      }
+      // ✅ Fire-and-forget email sending (non-blocking) - failures won't crash the endpoint
+      const emailFn = pod.type === "private"
+        ? () => sendPrivatePodRegistrationEmail(email, token, pod.name)
+        : () => sendPodUserInviteEmail(email, token, pod.name);
+      emailFn().catch((err) => {
+        console.error(`⚠️ Failed to send invite email to ${email}:`, err?.message || err);
+      });
 
       pod.invitedUsers = pod.invitedUsers || [];
       pod.invitedUsers.push({
@@ -1139,11 +1081,14 @@ export const addSingleUserToPod = async (
       }
 
 
-      await sendEmail(
+      // ✅ Fire-and-forget email sending (non-blocking) - failures won't crash the endpoint
+      sendEmail(
         email,
         "You've been added to a new pod",
         `Hello,\n\nYou've been added to the pod "${pod.name}". Please log in to your account to continue.\n\nThank you.`
-      );
+      ).catch((err) => {
+        console.error(`⚠️ Failed to send notification email to ${email}:`, err?.message || err);
+      });
     }
 
     await pod.save();
@@ -1161,9 +1106,19 @@ export const addSingleUserToPod = async (
       podId: pod._id,
       userId: user?._id,
     });
-  } catch (error) {
-    console.error("❌ Error adding single user to pod:", error);
-    res.status(500).json({ message: "Internal server error." });
+  } catch (error: any) {
+    console.error("❌ Error adding single user to pod:", error?.message || error);
+    console.error("❌ Full error stack:", error?.stack);
+    
+    // Provide more specific error messages for known issues
+    if (error?.code === 11000) {
+      res.status(400).json({ message: "A user with this email already exists." });
+    } else if (error?.name === 'ValidationError') {
+      const messages = Object.values(error.errors || {}).map((e: any) => e.message).join(', ');
+      res.status(400).json({ message: `Validation error: ${messages}` });
+    } else {
+      res.status(500).json({ message: "Internal server error." });
+    }
   }
 };
 

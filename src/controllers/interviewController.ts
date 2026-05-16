@@ -1356,3 +1356,139 @@ export const getPodInterviewStatistics = async (
     });
   }
 };
+
+/**
+ * @desc Get comprehensive analytics for admin dashboard
+ * @route GET /api/interviews/admin/comprehensive-analytics
+ * @access Private (Admin/SuperAdmin only)
+ */
+export const getComprehensiveAnalytics = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+
+    if (req.role !== "admin" && req.role !== "super-admin" && !requester.isSuperAdmin) {
+      res.status(403).json({ message: "Access denied. Admin or Super Admin privileges required." });
+      return;
+    }
+
+    const podIdParam = req.query.podId as string | undefined;
+    let pods: any[] = [];
+    let allUserIds: mongoose.Types.ObjectId[] = [];
+    let totalLicensesIssued = 0;
+    let totalLicensesAssigned = 0;
+
+    if (requester.isSuperAdmin) {
+      if (podIdParam && mongoose.Types.ObjectId.isValid(podIdParam)) {
+        const pod = await Pod.findById(podIdParam).lean();
+        if (!pod) { res.status(404).json({ message: "Pod not found." }); return; }
+        pods = [pod];
+      } else {
+        pods = await Pod.find({ isDeleted: false }).lean();
+      }
+    } else {
+      pods = await Pod.find({
+        $or: [{ managedBy: requester._id }, { createdBy: requester._id }],
+        isDeleted: false,
+      }).lean();
+    }
+
+    for (const pod of pods) {
+      totalLicensesIssued += pod.totalLicenses || 0;
+      totalLicensesAssigned += pod.assignedLicenses || 0;
+      const podUserIds = pod.invitedUsers
+        .filter((u: any) => u.userId)
+        .map((u: any) => {
+          const uid = u.userId;
+          return uid instanceof mongoose.Types.ObjectId ? uid : new mongoose.Types.ObjectId(uid as string);
+        })
+        .filter((id: any): id is mongoose.Types.ObjectId => id !== null);
+      allUserIds.push(...podUserIds);
+    }
+
+    const uniqueUserIds = [...new Set(allUserIds.map(id => id.toString()))].map(id => new mongoose.Types.ObjectId(id));
+    const totalUsers = uniqueUserIds.length;
+
+    const users = await User.find({ _id: { $in: uniqueUserIds } }).select("licenses").lean();
+    const totalRemainingLicenses = users.reduce((sum, user) => sum + ((user as any).licenses || 0), 0);
+    const totalLicensesUtilized = totalLicensesAssigned - totalRemainingLicenses;
+
+    const interviewsCompletedCount = await Interview.countDocuments({ userId: { $in: uniqueUserIds }, status: "completed" });
+    const totalInterviewsCount = await Interview.countDocuments({ userId: { $in: uniqueUserIds } });
+    const inProgressCount = await Interview.countDocuments({ userId: { $in: uniqueUserIds }, status: { $in: ["started", "in_progress"] } });
+    const abandonedCount = await Interview.countDocuments({ userId: { $in: uniqueUserIds }, status: "abandoned" });
+
+    const completedInterviews = await Interview.find({
+      userId: { $in: uniqueUserIds }, status: "completed", "report.metrics": { $exists: true, $ne: null },
+    }).select("report.metrics userId").lean();
+
+    let totalConfidence = 0, totalKnowledge = 0, totalSkillRelevance = 0, totalFluency = 0, metricsCount = 0;
+    for (const interview of completedInterviews) {
+      const m = (interview as any).report?.metrics;
+      if (m) { metricsCount++; totalConfidence += m.avgConfidence || 0; totalKnowledge += m.avgKnowledge || 0; totalSkillRelevance += m.avgSkillRelevance || 0; totalFluency += m.avgFluency || 0; }
+    }
+
+    const round1 = (v: number) => Math.round(v * 10) / 10;
+    const avgConfidence = metricsCount > 0 ? round1(totalConfidence / metricsCount) : 0;
+    const avgKnowledge = metricsCount > 0 ? round1(totalKnowledge / metricsCount) : 0;
+    const avgSkillRelevance = metricsCount > 0 ? round1(totalSkillRelevance / metricsCount) : 0;
+    const avgFluency = metricsCount > 0 ? round1(totalFluency / metricsCount) : 0;
+    const aggregateTotalScore = metricsCount > 0 ? round1((avgConfidence + avgKnowledge + avgSkillRelevance + avgFluency) / 4) : 0;
+
+    const podBreakdown = await Promise.all(
+      pods.map(async (pod) => {
+        const podUserIds = pod.invitedUsers.filter((u: any) => u.userId).map((u: any) => {
+          const uid = u.userId; return uid instanceof mongoose.Types.ObjectId ? uid : new mongoose.Types.ObjectId(uid as string);
+        }).filter((id: any): id is mongoose.Types.ObjectId => id !== null);
+
+        const podUsersData = await User.find({ _id: { $in: podUserIds } }).select("licenses").lean();
+        const podRemainingLicenses = podUsersData.reduce((sum, user) => sum + ((user as any).licenses || 0), 0);
+        const podAssigned = pod.assignedLicenses || 0;
+        const podCompleted = await Interview.countDocuments({ userId: { $in: podUserIds }, status: "completed" });
+        const podTotal = await Interview.countDocuments({ userId: { $in: podUserIds } });
+
+        const podCompletedInterviews = await Interview.find({
+          userId: { $in: podUserIds }, status: "completed", "report.metrics": { $exists: true, $ne: null },
+        }).select("report.metrics").lean();
+
+        let pC = 0, pK = 0, pS = 0, pF = 0, pM = 0;
+        for (const iv of podCompletedInterviews) {
+          const m = (iv as any).report?.metrics;
+          if (m) { pM++; pC += m.avgConfidence || 0; pK += m.avgKnowledge || 0; pS += m.avgSkillRelevance || 0; pF += m.avgFluency || 0; }
+        }
+
+        return {
+          pod: { _id: pod._id, name: pod.name, type: pod.type, email: pod.associatedEmail || null },
+          totalUsers: podUserIds.length, totalLicensesIssued: pod.totalLicenses || 0,
+          licensesAssigned: podAssigned, licensesUtilized: Math.max(0, podAssigned - podRemainingLicenses),
+          licensesRemaining: podRemainingLicenses, totalInterviews: podTotal, interviewsCompleted: podCompleted,
+          scores: {
+            avgConfidence: pM > 0 ? round1(pC / pM) : 0, avgKnowledge: pM > 0 ? round1(pK / pM) : 0,
+            avgSkillRelevance: pM > 0 ? round1(pS / pM) : 0,
+            avgFluency: pM > 0 ? round1(pF / pM) : 0,
+            aggregateTotal: pM > 0 ? round1((pC + pK + pS + pF) / (pM * 4)) : 0,
+            interviewsWithMetrics: pM,
+          },
+        };
+      })
+    );
+
+    res.status(200).json({
+      message: "Comprehensive analytics retrieved successfully.",
+      analytics: {
+        totalUsers, totalPods: pods.length, totalLicensesIssued, totalLicensesAssigned,
+        totalLicensesUtilized: Math.max(0, totalLicensesUtilized), totalLicensesRemaining: totalRemainingLicenses,
+        totalInterviews: totalInterviewsCount, interviewsCompleted: interviewsCompletedCount,
+        interviewsInProgress: inProgressCount, interviewsAbandoned: abandonedCount,
+        scores: { aggregateTotal: aggregateTotalScore, avgConfidence, avgKnowledge, avgSkillRelevance, avgFluency, interviewsWithMetrics: metricsCount },
+      },
+      podBreakdown,
+    });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : "Internal server error";
+    res.status(500).json({ message: "Error retrieving comprehensive analytics.", error: errorMessage });
+  }
+};
+

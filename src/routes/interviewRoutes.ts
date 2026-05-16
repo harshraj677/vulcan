@@ -11,6 +11,7 @@ import {
   getPodInterviewReports,
   getAllInterviewReports,
   getPodInterviewStatistics,
+  getComprehensiveAnalytics,
   deleteInterview,
   getInProgressInterview,
   saveInterviewProgress,
@@ -251,6 +252,16 @@ router.get(
   ],
   validateRequest,
   getAllInterviewReports as RequestHandler
+);
+
+/**
+ * @route GET /api/interviews/admin/comprehensive-analytics
+ * @desc Get comprehensive analytics for admin dashboard
+ * @access Private (Admin/SuperAdmin only)
+ */
+router.get(
+  "/admin/comprehensive-analytics",
+  getComprehensiveAnalytics as RequestHandler
 );
 
 /**

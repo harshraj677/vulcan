@@ -8,6 +8,7 @@ import { protect } from "../middlewares/authMiddleware.js";
 import { TRANSACTION_REASONS } from "../constants/enums.js";
 import { Transaction } from "../models/Transaction.js";
 import { sendPaymentConfirmationEmail } from "../utils/email.js";
+import { getOrCreateZohoContact, createAndEmailZohoInvoice } from "../utils/zohoInvoice.js";
 import { Coupon } from "../models/Coupon.js";
 import { checkCouponValidityAndCalculateDiscount } from "../utils/couponHelper.js";
 
@@ -145,6 +146,21 @@ export const initiatePayment = async (req: Request, res: Response) => {
               credits,
               (transaction as any)._id.toString()
             );
+
+            // Create and send invoice via Zoho
+            try {
+              const customerId = await getOrCreateZohoContact(user.name || "User", user.email);
+              await createAndEmailZohoInvoice(
+                customerId,
+                user.email,
+                0,
+                credits,
+                pricePerCredit,
+                (transaction as any)._id.toString()
+              );
+            } catch (zohoError) {
+              console.error("Zoho Invoice creation failed (Free Flow):", zohoError);
+            }
           }
         } catch (emailError) {
           console.error("Failed to send payment confirmation email:", emailError);
@@ -324,7 +340,7 @@ export const verifyPayment = async (req: Request, res: Response) => {
     });
     await transaction.save();
 
-    // Send confirmation email
+    // Send confirmation email and Zoho Invoice
     try {
       if (user.email) {
         await sendPaymentConfirmationEmail(
@@ -334,6 +350,25 @@ export const verifyPayment = async (req: Request, res: Response) => {
           updatedPayment.creditsPurchased,
           (transaction as any)._id.toString()
         );
+
+        // Create and send invoice via Zoho
+        try {
+          // Get current pricing for invoice
+          const pricingForInvoice = await CreditPricing.findOne({ isActive: true });
+          const pricePerCreditForInvoice = pricingForInvoice ? pricingForInvoice.pricePerCredit : 349;
+
+          const customerId = await getOrCreateZohoContact(user.name || "User", user.email);
+          await createAndEmailZohoInvoice(
+            customerId,
+            user.email,
+            updatedPayment.amount,
+            updatedPayment.creditsPurchased,
+            pricePerCreditForInvoice,
+            (transaction as any)._id.toString()
+          );
+        } catch (zohoError) {
+          console.error("Zoho Invoice creation failed:", zohoError);
+        }
       }
     } catch (emailError) {
       console.error("Failed to send payment confirmation email:", emailError);
