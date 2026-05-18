@@ -25,10 +25,13 @@ import orderRoutes from "./routes/orderRoutes.js";
 import questionRoutes from "./routes/questionRoutes.js";
 import folderRoutes from "./routes/folderRoutes.js";
 import trashRoutes from "./routes/trashRoutes.js";
+import testRoutes from "./routes/testRoutes.js";
+import testAttemptRoutes from "./routes/testAttemptRoutes.js";
 import { initializeSuperAdmin } from "./utils/initializeSuperAdmin.js";
 import { startAIWorker } from "./workers/ai-generation.worker.js";
 import { runAutoPurge } from "./services/softDelete.service.js";
 import { mockInitializeSuperAdmin } from "./utils/mockInitializeSuperAdmin.js";
+import { assertShuffleDeterminism } from "./services/testGrading.service.js";
 
 // ✅ Environment variable validation (re-enabled with proper values)
 const requiredEnvVars = [
@@ -121,6 +124,11 @@ app.use("/api/orders", orderRoutes);
 app.use("/api/questions", questionRoutes);
 app.use("/api/folders", folderRoutes);
 app.use("/api/trash", trashRoutes);
+// Admin Test Management routes (test CRUD, folders, assignments, attempts).
+app.use("/api/tests", testRoutes);
+// Student-facing test-taking routes (assigned, start, save, submit, results).
+// Mounted under a distinct prefix so the admin/student paths don't collide.
+app.use("/api/test-attempts", testAttemptRoutes);
 
 // ✅ Health and Root routes
 app.get("/", (_req: Request, res: Response) => {
@@ -169,6 +177,17 @@ const startServer = async () => {
       runAutoPurge().catch((err) => console.error("[auto-purge] run failed:", err));
     }, PURGE_INTERVAL_MS);
     console.log(`🗑️  Auto-purge cron armed (every ${PURGE_INTERVAL_MS / 60000} min)`);
+
+    // Lock the deterministic-shuffle contract at boot. Anti-cheat
+    // depends on resume-stability, so a regression here would silently
+    // re-order student questions across page reloads.
+    try {
+      assertShuffleDeterminism();
+      console.log("✅ Shuffle determinism self-check passed");
+    } catch (err: any) {
+      console.error("❌ Shuffle determinism self-check FAILED:", err?.message || err);
+      process.exit(1);
+    }
 
     // Request timeout (10 minutes)
     server.timeout = 10 * 60 * 1000;
