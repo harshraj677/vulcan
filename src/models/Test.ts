@@ -1,0 +1,191 @@
+import mongoose, { Schema, Document, Types } from "mongoose";
+import {
+  type TestMode,
+  type TestStatus,
+  type TestResultVisibility,
+  TEST_MODES,
+  TEST_STATUSES,
+  TEST_RESULT_VISIBILITY,
+} from "../constants/testEnums.js";
+
+// A Test owns its sections inline. Sections aren't queried independently
+// at scale — admin-edit and student-take both want the whole test —
+// so paying the join cost of a separate collection isn't worth it.
+// Question content stays in the Question collection; sections only
+// hold references with per-test mark overrides.
+
+export interface ITestQuestionRef {
+  questionId: Types.ObjectId;
+  // Per-question overrides (fall back to section defaults if null)
+  marks?: number | null;
+  negativeMarks?: number | null;
+  isBonus?: boolean; // contributes to score but not to maxScore
+  order: number;     // explicit ordering within the section
+}
+
+export interface ITestSection {
+  title: string;
+  description?: string;
+  order: number;
+  defaultMarks: number;
+  defaultNegativeMarks: number;
+  durationSeconds?: number | null; // optional per-section timer
+  allowPartialCredit: boolean;     // affects MSQ/MATCH/FILL_BLANK grading
+  questions: ITestQuestionRef[];
+}
+
+// Must round-trip with the Quizing app's ProctoringConfig type. Field
+// names match the client side exactly; do not rename in isolation.
+export interface IProctoringConfig {
+  fullscreen: boolean;
+  blockCopyPaste: boolean;
+  blockRightClick: boolean;
+  monitorTabSwitch: boolean;
+  recordVideo: boolean;
+  recordAudio: boolean;
+  maxViolations: number; // 0 = no auto-submit on violations
+}
+
+export interface ITest extends Document {
+  podId: Types.ObjectId;
+  folderId: Types.ObjectId | null;
+  title: string;
+  description?: string;
+  instructions: string[]; // bullet rules shown on pre-test screen
+  status: TestStatus;
+  mode: TestMode; // default layout; assignment can override
+  durationSeconds: number; // total test duration
+  sections: ITestSection[];
+  proctoringConfig: IProctoringConfig;
+  // Attempt policy
+  maxAttemptsPerStudent: number; // 0 = unlimited
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+  // Results / leaderboard
+  resultVisibility: TestResultVisibility;
+  includeInLeaderboard: boolean;
+  // Computed, kept on the document for cheap list-page rendering.
+  // Recomputed on every section/question edit; never trust on write.
+  totalQuestions: number;
+  totalMarks: number;
+  // Soft-delete
+  deletedAt?: Date | null;
+  deletedBy?: Types.ObjectId | null;
+  deletionReason?: string | null;
+  deletionId?: string | null;
+  purgeAfter?: Date | null;
+  createdBy: Types.ObjectId;
+  updatedBy?: Types.ObjectId;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const questionRefSchema = new Schema<ITestQuestionRef>(
+  {
+    questionId: { type: Schema.Types.ObjectId, ref: "Question", required: true },
+    marks: { type: Number, default: null },
+    negativeMarks: { type: Number, default: null },
+    isBonus: { type: Boolean, default: false },
+    order: { type: Number, required: true },
+  },
+  { _id: false }
+);
+
+const sectionSchema = new Schema<ITestSection>(
+  {
+    title: { type: String, required: true, trim: true },
+    description: { type: String, default: "" },
+    order: { type: Number, required: true },
+    defaultMarks: { type: Number, default: 1, min: 0 },
+    defaultNegativeMarks: { type: Number, default: 0, min: 0 },
+    durationSeconds: { type: Number, default: null, min: 0 },
+    allowPartialCredit: { type: Boolean, default: true },
+    questions: { type: [questionRefSchema], default: [] },
+  },
+  { _id: true }
+);
+
+const proctoringSchema = new Schema<IProctoringConfig>(
+  {
+    fullscreen: { type: Boolean, default: false },
+    blockCopyPaste: { type: Boolean, default: false },
+    blockRightClick: { type: Boolean, default: false },
+    monitorTabSwitch: { type: Boolean, default: false },
+    recordVideo: { type: Boolean, default: false },
+    recordAudio: { type: Boolean, default: false },
+    maxViolations: { type: Number, default: 0, min: 0 },
+  },
+  { _id: false }
+);
+
+const testSchema = new Schema<ITest>(
+  {
+    podId: { type: Schema.Types.ObjectId, ref: "Pod", required: true, index: true },
+    folderId: { type: Schema.Types.ObjectId, ref: "TestFolder", default: null, index: true },
+    title: { type: String, required: [true, "Test title is required"], trim: true },
+    description: { type: String, default: "" },
+    instructions: { type: [String], default: [] },
+    status: { type: String, enum: TEST_STATUSES, default: "draft", index: true },
+    mode: { type: String, enum: TEST_MODES, default: "VULCANS" },
+    durationSeconds: { type: Number, required: true, min: 60 },
+    sections: { type: [sectionSchema], default: [] },
+    proctoringConfig: { type: proctoringSchema, default: () => ({}) },
+    maxAttemptsPerStudent: { type: Number, default: 1, min: 0 },
+    shuffleQuestions: { type: Boolean, default: false },
+    shuffleOptions: { type: Boolean, default: false },
+    resultVisibility: {
+      type: String,
+      enum: TEST_RESULT_VISIBILITY,
+      default: "immediate",
+    },
+    includeInLeaderboard: { type: Boolean, default: true },
+    totalQuestions: { type: Number, default: 0 },
+    totalMarks: { type: Number, default: 0 },
+    deletedAt: { type: Date, default: null, index: true },
+    deletedBy: { type: Schema.Types.ObjectId, ref: "Admin", default: null },
+    deletionReason: { type: String, default: null },
+    deletionId: { type: String, default: null, index: true },
+    purgeAfter: { type: Date, default: null, index: true },
+    createdBy: { type: Schema.Types.ObjectId, ref: "Admin", required: true },
+    updatedBy: { type: Schema.Types.ObjectId, ref: "Admin" },
+  },
+  { timestamps: true }
+);
+
+// Soft-delete guard.
+const excludeSoftDeleted = function (this: any, next: () => void) {
+  const opts = this.getOptions ? this.getOptions() : {};
+  if (opts && opts.withDeleted) return next();
+  const q = this.getQuery();
+  if (q.deletedAt === undefined) {
+    this.setQuery({ ...q, deletedAt: null });
+  }
+  next();
+};
+testSchema.pre(
+  ["find", "findOne", "findOneAndUpdate", "countDocuments", "updateMany", "updateOne"] as any,
+  excludeSoftDeleted
+);
+
+// Keep totalQuestions/totalMarks in sync with sections on every save.
+// Computed on save (not on every read) because list pages want it cheap.
+testSchema.pre("save", function (next) {
+  let qCount = 0;
+  let marks = 0;
+  for (const sec of this.sections) {
+    for (const q of sec.questions) {
+      qCount += 1;
+      if (q.isBonus) continue;
+      const m = q.marks ?? sec.defaultMarks ?? 0;
+      marks += m;
+    }
+  }
+  this.totalQuestions = qCount;
+  this.totalMarks = marks;
+  next();
+});
+
+testSchema.index({ podId: 1, folderId: 1, status: 1 });
+testSchema.index({ podId: 1, title: 1 });
+
+export const Test = mongoose.model<ITest>("Test", testSchema);
