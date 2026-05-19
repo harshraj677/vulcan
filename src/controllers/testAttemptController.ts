@@ -10,6 +10,9 @@ import {
   sanitizeQuestionForStudent,
   seededShuffle,
 } from "../services/testGrading.service.js";
+import { TestQuestionFlag } from "../models/TestQuestionFlag.js";
+import { emitTestEvent } from "../services/testLiveStream.service.js";
+import { finaliseAttempt } from "../services/autoSubmit.service.js";
 
 // All routes here are student-facing. `req.user._id` is the authenticated
 // student. Admin grading lives in testController.ts.
@@ -242,6 +245,66 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
       };
     });
 
+    // Build the immutable test snapshot. Once this is written, all
+    // grading + question rendering for this attempt reads from here —
+    // never from the live Test doc. Mid-window edits to the test are
+    // invisible to in-progress attempts.
+    const allQids = order.flatMap((o) => o.questionIds);
+    const liveQuestions = await Question.find({ _id: { $in: allQids } }).lean();
+    const qById = new Map<string, any>();
+    liveQuestions.forEach((q) => qById.set(String(q._id), q));
+
+    const testSnapshot: any = {
+      title: test.title,
+      description: test.description,
+      instructions: test.instructions || [],
+      durationSeconds: test.durationSeconds,
+      totalQuestions: test.totalQuestions,
+      totalMarks: test.totalMarks,
+      proctoringConfig: test.proctoringConfig || {},
+      resultVisibility: test.resultVisibility,
+      shuffleQuestions: test.shuffleQuestions,
+      shuffleOptions: test.shuffleOptions,
+      capturedAt: new Date(),
+      sections: test.sections.map((sec: any) => {
+        const sectionId = String(sec._id);
+        // The questions inside the snapshot follow the *attempt's*
+        // (possibly shuffled) order, not the section's static order.
+        const ordered = (order.find((o) => o.sectionId === sectionId)?.questionIds || []).map(
+          (qid: any, idx: number) => {
+            const live = qById.get(String(qid));
+            const ref = sec.questions.find((qr: any) => String(qr.questionId) === String(qid));
+            return {
+              questionId: qid,
+              marks: ref?.marks ?? null,
+              negativeMarks: ref?.negativeMarks ?? null,
+              isBonus: !!ref?.isBonus,
+              order: idx,
+              type: live?.type,
+              content: live?.content,
+              instructions: live?.instructions,
+              payload: live?.payload, // includes correct answers — never sent to client
+              difficulty: live?.difficulty,
+              subject: live?.subject,
+              topic: live?.topic,
+              tags: live?.tags,
+              defaultMark: live?.defaultMark,
+            };
+          }
+        );
+        return {
+          sectionId,
+          title: sec.title,
+          order: sec.order,
+          defaultMarks: sec.defaultMarks ?? 0,
+          defaultNegativeMarks: sec.defaultNegativeMarks ?? 0,
+          durationSeconds: sec.durationSeconds ?? null,
+          allowPartialCredit: sec.allowPartialCredit !== false,
+          questions: ordered,
+        };
+      }),
+    };
+
     const mode = assignment.modeOverride || test.mode;
     const startedAt = new Date();
     const expiresAt = new Date(startedAt.getTime() + test.durationSeconds * 1000);
@@ -254,9 +317,20 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
       attemptNumber,
       mode,
       questionOrder: order,
+      testSnapshot,
       startedAt,
       expiresAt,
       status: "in_progress",
+    });
+
+    // Live-monitor signal so admins see the attempt start in real time.
+    const u: any = (req as any).user || (req as any).account;
+    emitTestEvent(String(testId), {
+      type: "attempt.start",
+      attemptId: String(attempt._id),
+      userId: String(userId),
+      userName: u?.name,
+      at: new Date().toISOString(),
     });
 
     res.status(201).json({ attemptId: String(attempt._id) });
@@ -280,45 +354,41 @@ export const getAttemptQuestions = async (req: Request, res: Response): Promise<
       return;
     }
 
-    // Build a flat, ordered list of sanitized questions. Quizing
-    // expects { attempt, questions, serverTime } where questions is
-    // the flat list in display order — `sectionId` lives inside each
-    // question, not on a section wrapper. See lib/types/test.ts in
-    // the Quizing repo.
-    const allIds = attempt.questionOrder.flatMap((s) => s.questionIds);
-    const rawQuestions = await Question.find({ _id: { $in: allIds } }).lean();
-    const byId = new Map<string, any>();
-    rawQuestions.forEach((q) => byId.set(String(q._id), q));
-
-    // Look up per-section marks defaults + per-question overrides so
-    // sanitize can embed the student-visible marks.
-    const test = await Test.findById(attempt.testId).lean();
-    const refByQid = new Map<string, { marks?: number; negativeMarks?: number; isBonus?: boolean; sectionDefaultMarks: number; sectionDefaultNeg: number }>();
-    for (const sec of (test as any)?.sections || []) {
-      for (const qref of sec.questions || []) {
-        refByQid.set(String(qref.questionId), {
-          marks: qref.marks ?? undefined,
-          negativeMarks: qref.negativeMarks ?? undefined,
-          isBonus: !!qref.isBonus,
-          sectionDefaultMarks: sec.defaultMarks ?? 0,
-          sectionDefaultNeg: sec.defaultNegativeMarks ?? 0,
-        });
-      }
+    // Read from the immutable snapshot, not the live Test doc. This is
+    // the resume-stability and anti-cheat guarantee: a teacher editing
+    // the test mid-window can't change what an in-progress attempt is
+    // looking at.
+    const snapshot = attempt.testSnapshot;
+    if (!snapshot) {
+      res.status(500).json({ message: "Attempt has no testSnapshot — please restart" });
+      return;
     }
-
     const shuffleSeed = shuffleSeedFor(attempt._id as any);
     const questions: any[] = [];
-    for (const sec of attempt.questionOrder) {
-      for (const qid of sec.questionIds) {
-        const q = byId.get(String(qid));
-        if (!q) continue;
-        const ref = refByQid.get(String(qid));
+    for (const sec of snapshot.sections || []) {
+      for (const qref of sec.questions || []) {
+        // Reconstruct the IQuestion shape sanitizeQuestionForStudent
+        // expects from the snapshot. Same fields that gradeAnswer reads
+        // on the submit path — keeps the two sides symmetric.
+        const fauxQ = {
+          _id: qref.questionId,
+          type: qref.type,
+          content: qref.content,
+          instructions: qref.instructions,
+          payload: qref.payload,
+          difficulty: qref.difficulty,
+          subject: qref.subject,
+          topic: qref.topic,
+          tags: qref.tags,
+          defaultMark: qref.defaultMark,
+          media: [],
+        };
         questions.push(
-          sanitizeQuestionForStudent(q, {
+          sanitizeQuestionForStudent(fauxQ, {
             sectionId: sec.sectionId,
-            marks: ref?.marks ?? ref?.sectionDefaultMarks,
-            negativeMarks: ref?.negativeMarks ?? ref?.sectionDefaultNeg,
-            isBonus: ref?.isBonus,
+            marks: qref.marks ?? sec.defaultMarks,
+            negativeMarks: qref.negativeMarks ?? sec.defaultNegativeMarks,
+            isBonus: qref.isBonus,
             shuffleSeed,
           })
         );
@@ -434,20 +504,32 @@ export const saveAnswer = async (req: Request, res: Response): Promise<void> => 
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
 
+    // Live-monitor signal — admins watching this test see autosaves
+    // in real time. Fire-and-forget; never block the save path on it.
+    emitTestEvent(String(attempt.testId), {
+      type: "attempt.save",
+      attemptId: String(attemptId),
+      questionId: String(questionId),
+      flagged: !!flaggedField,
+      at: new Date().toISOString(),
+    });
+
     res.status(200).json({ message: "Saved", saved: true, response: r });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to save answer" });
   }
 };
 
-// Submit the whole attempt. Grades every response, computes score
-// summary, locks the attempt.
+// Submit the whole attempt. Delegates to `finaliseAttempt` which
+// performs an atomic status transition + grading + summary write
+// inside a single transaction. The handler itself just authorises
+// the caller, picks the reason tag, and forwards Quizing-shape JSON.
 export const submitAttempt = async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = getUserId(req);
     const { attemptId } = req.params;
     const { autoSubmit, violations } = req.body || {};
-    const attempt = await TestAttempt.findById(attemptId);
+    const attempt = await TestAttempt.findById(attemptId).select("userId");
     if (!attempt) {
       res.status(404).json({ message: "Attempt not found" });
       return;
@@ -456,127 +538,79 @@ export const submitAttempt = async (req: Request, res: Response): Promise<void> 
       res.status(403).json({ message: "Not your attempt" });
       return;
     }
-    if (attempt.status !== "in_progress") {
-      res.status(409).json({ message: "Attempt already submitted" });
+
+    const outcome = await finaliseAttempt({
+      attemptId: String(attemptId),
+      reason: autoSubmit ? "auto" : "manual",
+      violationsToAppend: Array.isArray(violations) ? violations : [],
+    });
+
+    if (!outcome) {
+      res.status(404).json({ message: "Attempt not found" });
       return;
     }
-
-    const test = await Test.findById(attempt.testId).lean();
-    if (!test) {
-      res.status(404).json({ message: "Test not found" });
-      return;
-    }
-
-    // Load all responses + questions
-    const responses = await TestResponse.find({ attemptId });
-    const responseByQ = new Map<string, any>();
-    responses.forEach((r) => responseByQ.set(String(r.questionId), r));
-
-    const questionIds = (test.sections || []).flatMap((s: any) => s.questions.map((q: any) => q.questionId));
-    const questions = await Question.find({ _id: { $in: questionIds } });
-    const qById = new Map<string, any>();
-    questions.forEach((q) => qById.set(String(q._id), q));
-
-    const sectionScores: any[] = [];
-    let totalAwarded = 0, maxScore = 0;
-    let correct = 0, partial = 0, wrong = 0, skipped = 0;
-    let hasPending = false;
-
-    for (const sec of test.sections || []) {
-      let secMax = 0, secAwarded = 0;
-      let sc = 0, sp = 0, sw = 0, sk = 0;
-      for (const qref of sec.questions || []) {
-        const q = qById.get(String(qref.questionId));
-        if (!q) continue;
-        const marks = qref.marks ?? sec.defaultMarks ?? 0;
-        const neg = qref.negativeMarks ?? sec.defaultNegativeMarks ?? 0;
-        if (!qref.isBonus) secMax += marks;
-        const r = responseByQ.get(String(qref.questionId));
-        const userAnswer = r?.answer ?? null;
-        if (userAnswer === null || userAnswer === undefined) {
-          sk++; skipped++;
-          if (r) {
-            r.marksAwarded = 0;
-            r.isCorrect = false;
-            r.isPartial = false;
-            r.evaluatedBy = "auto";
-            r.evaluatedAt = new Date();
-            await r.save();
-          }
-          continue;
-        }
-        const verdict = gradeAnswer(q, userAnswer, {
-          marks,
-          negativeMarks: neg,
-          allowPartialCredit: sec.allowPartialCredit !== false,
-        });
-        if (verdict.needsManualReview) {
-          hasPending = true;
-          if (r) {
-            r.marksAwarded = null;
-            r.isCorrect = null;
-            r.isPartial = null;
-            r.evaluatedBy = "pending";
-            r.evaluatedAt = null;
-            await r.save();
-          }
-          // Counted as "skipped" for summary until graded; doesn't add to awarded
-          continue;
-        }
-        if (r) {
-          r.marksAwarded = verdict.marksAwarded;
-          r.isCorrect = verdict.isCorrect;
-          r.isPartial = verdict.isPartial;
-          r.partialRatio = verdict.partialRatio;
-          r.evaluatedBy = "auto";
-          r.evaluatedAt = new Date();
-          await r.save();
-        }
-        secAwarded += verdict.marksAwarded;
-        if (verdict.isCorrect) { sc++; correct++; }
-        else if (verdict.isPartial) { sp++; partial++; }
-        else { sw++; wrong++; }
-      }
-      sectionScores.push({
-        sectionId: String((sec as any)._id),
-        marksAwarded: secAwarded,
-        maxMarks: secMax,
-        correctCount: sc,
-        partialCount: sp,
-        wrongCount: sw,
-        skippedCount: sk,
-      });
-      totalAwarded += secAwarded;
-      maxScore += secMax;
-    }
-
-    const clamped = Math.max(0, totalAwarded);
-    attempt.scoreSummary = {
-      totalAwarded: clamped,
-      maxScore,
-      percentage: maxScore > 0 ? (clamped / maxScore) * 100 : 0,
-      sectionScores,
-      correctCount: correct,
-      partialCount: partial,
-      wrongCount: wrong,
-      skippedCount: skipped,
-    };
-    attempt.submittedAt = new Date();
-    attempt.status = autoSubmit ? "auto_submitted" : "submitted";
-    if (Array.isArray(violations)) {
-      attempt.violations.push(...violations);
-    }
-    await attempt.save();
 
     // Quizing's submitAttempt resolves to `{ score, resultsId }`. We
     // use the attemptId as resultsId (same handle for fetching).
     res.status(200).json({
-      score: clamped,
-      resultsId: String(attempt._id),
-      hasPendingGrading: hasPending,
+      score: outcome.score,
+      resultsId: outcome.attemptId,
+      hasPendingGrading: outcome.hasPendingGrading,
+      alreadySubmitted: outcome.alreadySubmitted,
     });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to submit attempt" });
+  }
+};
+
+// Student-side "this question looks broken" report. One flag per
+// (attempt, question); subsequent calls update the reason.
+export const flagQuestionDuringAttempt = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = getUserId(req);
+    if (!userId) {
+      res.status(401).json({ message: "Unauthorised" });
+      return;
+    }
+    const { attemptId } = req.params;
+    const { questionId, reason } = req.body;
+    const attempt = await TestAttempt.findById(attemptId).select("userId testId status");
+    if (!attempt) {
+      res.status(404).json({ message: "Attempt not found" });
+      return;
+    }
+    if (String(attempt.userId) !== String(userId)) {
+      res.status(403).json({ message: "Not your attempt" });
+      return;
+    }
+    if (attempt.status !== "in_progress") {
+      res.status(409).json({ message: "Attempt already submitted" });
+      return;
+    }
+    const flag = await TestQuestionFlag.findOneAndUpdate(
+      { attemptId, questionId },
+      {
+        $set: { reason, status: "open" },
+        $setOnInsert: {
+          testId: attempt.testId,
+          userId,
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    emitTestEvent(String(attempt.testId), {
+      type: "attempt.flag-question",
+      attemptId: String(attemptId),
+      questionId,
+      reason,
+      at: new Date().toISOString(),
+    });
+    res.status(200).json({ flag });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to flag question" });
   }
 };
 

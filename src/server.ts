@@ -32,6 +32,7 @@ import { startAIWorker } from "./workers/ai-generation.worker.js";
 import { runAutoPurge } from "./services/softDelete.service.js";
 import { mockInitializeSuperAdmin } from "./utils/mockInitializeSuperAdmin.js";
 import { assertShuffleDeterminism } from "./services/testGrading.service.js";
+import { startAutoSubmitWorker } from "./workers/autoSubmit.worker.js";
 
 // ✅ Environment variable validation (re-enabled with proper values)
 const requiredEnvVars = [
@@ -187,6 +188,14 @@ const startServer = async () => {
     } catch (err: any) {
       console.error("❌ Shuffle determinism self-check FAILED:", err?.message || err);
       process.exit(1);
+    }
+
+    // Auto-submit worker. Sweeps for in-progress attempts whose
+    // expiresAt is past, transitions them to auto_submitted, and grades
+    // them. Without this, a student closing the tab leaves their
+    // attempt orphaned forever.
+    if (process.env.DEV_MODE !== "true") {
+      startAutoSubmitWorker();
     }
 
     // Request timeout (10 minutes)

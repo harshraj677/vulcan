@@ -41,6 +41,59 @@ export interface IScoreSummary {
   skippedCount: number;
 }
 
+// Snapshot of test content captured at attempt start. Grading and the
+// student questions endpoint read from this — never from the live Test
+// doc — so mid-window edits to the source test don't change scoring
+// for already-running attempts. Stored inline (one fat document per
+// attempt) because: (a) it's read-mostly, (b) it always loads
+// together with the attempt, (c) it avoids a costly join on the
+// hot submit path.
+export interface IAttemptQuestionSnapshot {
+  questionId: Types.ObjectId;
+  marks: number | null;
+  negativeMarks: number | null;
+  isBonus: boolean;
+  order: number;
+  // Full question content frozen at start time.
+  type: string;
+  content: string;
+  instructions?: string;
+  payload: any; // raw QB Question.payload (incl. correct answers — never sent to client)
+  difficulty?: any;
+  subject?: string;
+  topic?: string;
+  tags?: string[];
+  defaultMark?: number;
+}
+
+export interface IAttemptSectionSnapshot {
+  sectionId: string;
+  title: string;
+  order: number;
+  defaultMarks: number;
+  defaultNegativeMarks: number;
+  durationSeconds?: number | null;
+  allowPartialCredit: boolean;
+  questions: IAttemptQuestionSnapshot[];
+}
+
+export interface IAttemptTestSnapshot {
+  title: string;
+  description?: string;
+  instructions: string[];
+  durationSeconds: number;
+  totalQuestions: number;
+  totalMarks: number;
+  proctoringConfig: any;
+  resultVisibility: string;
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+  sections: IAttemptSectionSnapshot[];
+  // The test version captured. If Test gets a version field later,
+  // store it here for traceability.
+  capturedAt: Date;
+}
+
 export interface ITestAttempt extends Document {
   testId: Types.ObjectId;
   assignmentId: Types.ObjectId;
@@ -52,6 +105,8 @@ export interface ITestAttempt extends Document {
   // student sees them. Persisted so resume returns the same order.
   // Shape: [{ sectionId, questionIds: [Types.ObjectId] }, ...]
   questionOrder: Array<{ sectionId: string; questionIds: Types.ObjectId[] }>;
+  // Frozen test content. Loaded on every grading + student-view path.
+  testSnapshot?: IAttemptTestSnapshot;
   startedAt: Date;
   expiresAt: Date; // startedAt + test.durationSeconds. Authoritative timer.
   submittedAt?: Date | null;
@@ -63,6 +118,9 @@ export interface ITestAttempt extends Document {
   // Set when an admin overrides the score manually after grading.
   manualScoreOverride?: number | null;
   manualScoreNote?: string;
+  // Penalty applied if the attempt was submitted past the assignment
+  // window (late submission). Affects scoreSummary.totalAwarded.
+  latePenaltyPercent?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -136,6 +194,11 @@ const testAttemptSchema = new Schema<ITestAttempt>(
     scoreSummary: { type: scoreSummarySchema, default: undefined },
     manualScoreOverride: { type: Number, default: null },
     manualScoreNote: { type: String, default: "" },
+    latePenaltyPercent: { type: Number, default: 0 },
+    // Schemaless Mixed for the snapshot — its shape is fully described
+    // by IAttemptTestSnapshot but Mongoose Mixed sidesteps the cost of
+    // duplicating the entire Test schema graph here.
+    testSnapshot: { type: Schema.Types.Mixed, default: undefined },
   },
   { timestamps: true }
 );
