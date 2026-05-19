@@ -8,7 +8,8 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "seed:testpod": "tsx src/scripts/seedTestPod.ts"
   },
   "repository": {
     "type": "git",
