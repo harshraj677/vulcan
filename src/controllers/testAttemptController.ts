@@ -5,6 +5,7 @@ import { TestAssignment } from "../models/TestAssignment.js";
 import { TestAttempt } from "../models/TestAttempt.js";
 import { TestResponse } from "../models/TestResponse.js";
 import { Question } from "../models/Question.js";
+import { Pod } from "../models/Pod.js";
 import {
   gradeAnswer,
   sanitizeQuestionForStudent,
@@ -86,15 +87,23 @@ export const listAssignedTests = async (req: Request, res: Response): Promise<vo
     }
     const now = new Date();
     // An assignment matches the user if either:
-    //  - targetUserIds is empty (whole pod) AND the user belongs to that pod, OR
-    //  - targetUserIds contains the user id explicitly.
-    const userPods = ((req as any).user?.pods || []) as mongoose.Types.ObjectId[];
+    //  - targetUserIds contains the user id explicitly, OR
+    //  - targetUserIds is empty (whole pod) AND the user belongs to that pod.
+    //
+    // Pod membership lives on the Pod side via invitedUsers[].userId
+    // (User model has no `pods` array), so derive it here rather than
+    // trusting a non-existent field on req.user.
+    const memberPods = await Pod.find({
+      "invitedUsers.userId": userId,
+      isDeleted: false,
+    }).select("_id").lean();
+    const userPodIds = memberPods.map((p) => p._id);
     const assignments = await TestAssignment.find({
       isActive: true,
       availableUntil: { $gte: now },
       $or: [
         { targetUserIds: userId },
-        ...(userPods.length ? [{ podId: { $in: userPods }, targetUserIds: { $size: 0 } }] : []),
+        ...(userPodIds.length ? [{ podId: { $in: userPodIds }, targetUserIds: { $size: 0 } }] : []),
       ],
     })
       .populate("testId", "title description durationSeconds totalQuestions totalMarks status mode proctoringConfig maxAttemptsPerStudent resultVisibility")
