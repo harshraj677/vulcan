@@ -62,6 +62,29 @@ export const updateTestSchema = createTestSchema.partial().extend({
   status: z.enum(TEST_STATUSES).optional(),
 });
 
+// Composite payload for POST /tests/with-assignment. The assignment
+// part is a stripped-down assignmentSchema — no testId (it's filled
+// from the just-created test) and no podId requirement here (the
+// server uses the test's pod by default).
+export const createWithAssignmentSchema = z.object({
+  test: createTestSchema,
+  assignment: z
+    .object({
+      podId: objectId,
+      targetUserIds: z.array(objectId).default([]),
+      availableFrom: z.coerce.date(),
+      availableUntil: z.coerce.date(),
+      maxAttemptsOverride: z.number().int().min(0).max(100).nullable().optional(),
+      modeOverride: z.enum(TEST_MODES).nullable().optional(),
+      notes: z.string().max(500).default(""),
+    })
+    .refine((d) => d.availableUntil > d.availableFrom, {
+      path: ["availableUntil"],
+      message: "availableUntil must be after availableFrom",
+    })
+    .optional(),
+});
+
 export const assignmentSchema = z.object({
   testId: objectId,
   podId: objectId,

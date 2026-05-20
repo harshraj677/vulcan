@@ -47,6 +47,7 @@ import { validate } from "../middlewares/validate.js";
 import { adminWriteLimiter } from "../middlewares/rateLimitTests.js";
 import {
   createTestSchema,
+  createWithAssignmentSchema,
   updateTestSchema,
   assignmentSchema,
   updateAssignmentSchema,
@@ -81,7 +82,7 @@ router.delete("/folders/:id", deleteTestFolder as RequestHandler);
 router.post("/", validate(createTestSchema), createTest as RequestHandler);
 // Atomic create + optional assign. Both writes happen in one
 // Mongoose transaction; an assignment failure rolls the test back.
-router.post("/with-assignment", createTestAndAssign as RequestHandler);
+router.post("/with-assignment", validate(createWithAssignmentSchema), createTestAndAssign as RequestHandler);
 router.get("/", listTests as RequestHandler);
 
 // --- Bulk ops (POST so they don't collide with GET /:id, but listed
