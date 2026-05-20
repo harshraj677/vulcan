@@ -337,6 +337,94 @@ export const duplicateTest = async (req: Request, res: Response): Promise<void> 
   }
 };
 
+// ==================== CREATE-AND-ASSIGN (atomic) ====================
+
+// Single-call composite for the new create flow: creates the test
+// AND (optionally) creates a single assignment in the same Mongoose
+// transaction. Either both succeed or both roll back — so the admin
+// never ends up with a published test that the teacher *thought*
+// they assigned but actually didn't.
+//
+// Request shape:
+//   { test: <createTestSchema>, assignment?: <assignmentSchema without testId> }
+//
+// If `assignment` is omitted, behaves identically to createTest.
+export const createTestAndAssign = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  const { test: testBody, assignment: assignmentBody } = req.body || {};
+  if (!testBody || typeof testBody !== "object") {
+    res.status(400).json({ message: "Missing `test` payload" });
+    return;
+  }
+
+  const session = await mongoose.startSession();
+  try {
+    let createdTest: any = null;
+    let createdAssignment: any = null;
+
+    await session.withTransaction(async () => {
+      // 1. Create the test inside the transaction.
+      const testDoc = new Test({
+        podId: testBody.podId,
+        folderId: testBody.folderId || null,
+        title: String(testBody.title || "").trim(),
+        description: testBody.description || "",
+        instructions: testBody.instructions || [],
+        mode: testBody.mode || "VULCANS",
+        durationSeconds: testBody.durationSeconds,
+        sections: testBody.sections || [],
+        proctoringConfig: testBody.proctoringConfig || {},
+        maxAttemptsPerStudent: testBody.maxAttemptsPerStudent ?? 1,
+        shuffleQuestions: !!testBody.shuffleQuestions,
+        shuffleOptions: !!testBody.shuffleOptions,
+        resultVisibility: testBody.resultVisibility || "immediate",
+        includeInLeaderboard: testBody.includeInLeaderboard ?? true,
+        status: testBody.status || "draft",
+        createdBy: (req as any).account?._id,
+      });
+      await testDoc.save({ session });
+      createdTest = testDoc;
+
+      // 2. If an assignment was included, validate + create.
+      if (assignmentBody) {
+        if (testDoc.status !== "published") {
+          throw new Error("Cannot assign a draft — set status: 'published' to assign on create");
+        }
+        const pod = await Pod.findById(assignmentBody.podId, null, { session });
+        if (!pod) throw new Error("Pod not found");
+
+        const a = new TestAssignment({
+          testId: testDoc._id,
+          podId: assignmentBody.podId,
+          targetUserIds: assignmentBody.targetUserIds || [],
+          availableFrom: new Date(assignmentBody.availableFrom),
+          availableUntil: new Date(assignmentBody.availableUntil),
+          maxAttemptsOverride: assignmentBody.maxAttemptsOverride ?? null,
+          modeOverride: assignmentBody.modeOverride ?? null,
+          notes: assignmentBody.notes || "",
+          createdBy: (req as any).account?._id,
+        });
+        await a.save({ session });
+        createdAssignment = a;
+      }
+    });
+
+    res.status(201).json({
+      message: createdAssignment ? "Test created and assigned" : "Test created",
+      test: createdTest,
+      assignment: createdAssignment,
+    });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({
+      message: error.message || "Failed to create test",
+    });
+  } finally {
+    await session.endSession();
+  }
+};
+
 // ==================== ASSIGNMENTS ====================
 
 export const createAssignment = async (req: Request, res: Response): Promise<void> => {

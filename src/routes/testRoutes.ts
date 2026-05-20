@@ -9,6 +9,7 @@ import {
   deleteTestFolder,
   // Tests
   createTest,
+  createTestAndAssign,
   listTests,
   getTestById,
   updateTest,
@@ -78,6 +79,9 @@ router.delete("/folders/:id", deleteTestFolder as RequestHandler);
 
 // --- Tests (collection-level; LITERAL paths must come before /:id) ---
 router.post("/", validate(createTestSchema), createTest as RequestHandler);
+// Atomic create + optional assign. Both writes happen in one
+// Mongoose transaction; an assignment failure rolls the test back.
+router.post("/with-assignment", createTestAndAssign as RequestHandler);
 router.get("/", listTests as RequestHandler);
 
 // --- Bulk ops (POST so they don't collide with GET /:id, but listed
