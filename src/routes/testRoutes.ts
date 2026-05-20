@@ -63,6 +63,12 @@ router.use(protect as RequestHandler);
 router.use(requireAdmin() as RequestHandler);
 router.use(adminWriteLimiter);
 
+// Route registration order matters here. Express matches in declared
+// order, so any GET on a single-segment literal path (`/assignments`,
+// `/audit-log`, ...) must be registered BEFORE `GET /:id` — otherwise
+// `:id` swallows them and the controller tries to cast the literal
+// to an ObjectId, blowing up with a 500.
+
 // --- Folders ---
 router.post("/folders", validate(folderSchema), createTestFolder as RequestHandler);
 router.get("/folders", listTestFolders as RequestHandler);
@@ -70,47 +76,48 @@ router.get("/folders/tree/:podId", getTestFolderTree as RequestHandler);
 router.put("/folders/:id", updateTestFolder as RequestHandler);
 router.delete("/folders/:id", deleteTestFolder as RequestHandler);
 
-// --- Tests ---
+// --- Tests (collection-level; LITERAL paths must come before /:id) ---
 router.post("/", validate(createTestSchema), createTest as RequestHandler);
 router.get("/", listTests as RequestHandler);
-router.get("/:id", getTestById as RequestHandler);
-router.put("/:id", validate(updateTestSchema), updateTest as RequestHandler);
-router.delete("/:id", deleteTest as RequestHandler);
-router.post("/:id/duplicate", duplicateTest as RequestHandler);
 
-// --- Bulk ops ---
+// --- Bulk ops (POST so they don't collide with GET /:id, but listed
+//      here so file is grouped sensibly) ---
 router.post("/bulk-move", validate(bulkMoveSchema), bulkMoveTests as RequestHandler);
 router.post("/bulk-delete", validate(bulkDeleteSchema), bulkDeleteTests as RequestHandler);
 router.post("/bulk-status", validate(bulkStatusSchema), bulkChangeStatus as RequestHandler);
 router.post("/bulk-assign", validate(bulkAssignSchema), bulkAssignTest as RequestHandler);
 
-// --- Assignments ---
+// --- Assignments (must be BEFORE /:id) ---
 router.post("/assignments", validate(assignmentSchema), createAssignment as RequestHandler);
 router.get("/assignments", listAssignments as RequestHandler);
 router.put("/assignments/:id", validate(updateAssignmentSchema), updateAssignment as RequestHandler);
 router.delete("/assignments/:id", deleteAssignment as RequestHandler);
 
-// --- Admin views: attempts + grading ---
+// --- Admin views: attempts + grading (prefix /attempts so safe vs /:id) ---
 router.get("/attempts/list", listTestAttempts as RequestHandler);
 router.get("/attempts/:id", getAttemptDetail as RequestHandler);
 router.get("/attempts/:id/report-card.pdf", generateReportCardPDF as RequestHandler);
 router.post("/responses/:responseId/grade", validate(gradeResponseSchema), gradeResponse as RequestHandler);
 router.post("/responses/:responseId/ai-grade", aiGradeResponseHandler as RequestHandler);
 
-// --- Exports ---
+// --- Exports / Monitor / Trash / Audit (multi-segment paths) ---
 router.get("/exports/attempts.csv", exportAttemptsCSV as RequestHandler);
 router.get("/exports/attempts.xlsx", exportAttemptsXLSX as RequestHandler);
-
-// --- Live monitor (SSE) ---
 router.get("/monitor/:testId", liveAttemptStream as RequestHandler);
-
-// --- Trash + audit ---
 router.get("/trash/list", listTrash as RequestHandler);
 router.post("/trash/:deletionId/restore", restoreFromTrash as RequestHandler);
 router.delete("/trash/:deletionId", permanentDeleteTrash as RequestHandler);
+// audit-log is a single segment — must come before /:id to avoid the
+// /:id catch-all matching "audit-log" and casting it to ObjectId.
 router.get("/audit-log", listAuditLog as RequestHandler);
-
-// --- Pod-derived listing ---
 router.get("/pods/:podId/assigned", getPodAssignedTests as RequestHandler);
+
+// --- Tests by id (REGISTERED LAST so it doesn't shadow the literals
+//      above). Any new single-segment GET added later must be put
+//      above this block. ---
+router.get("/:id", getTestById as RequestHandler);
+router.put("/:id", validate(updateTestSchema), updateTest as RequestHandler);
+router.delete("/:id", deleteTest as RequestHandler);
+router.post("/:id/duplicate", duplicateTest as RequestHandler);
 
 export default router;
