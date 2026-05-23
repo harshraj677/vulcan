@@ -7,8 +7,9 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "vitest run --testTimeout=60000 --hookTimeout=120000",
+    "test:watch": "vitest --testTimeout=60000 --hookTimeout=120000",
+    "test:integration": "vitest run src/__tests__ --testTimeout=60000 --hookTimeout=120000",
     "seed:testpod": "tsx src/scripts/seedTestPod.ts"
   },
   "repository": {
@@ -78,6 +79,7 @@
     "@types/pdf-parse": "^1.1.5",
     "@types/react": "^19.2.14",
     "@types/validator": "^13.15.4",
+    "mongodb-memory-server": "^11.1.0",
     "tsx": "^4.21.0",
     "vitest": "^4.1.6"
   }
