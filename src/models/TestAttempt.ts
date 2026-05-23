@@ -214,4 +214,30 @@ testAttemptSchema.index(
 );
 testAttemptSchema.index({ testId: 1, userId: 1, attemptNumber: 1 }, { unique: true });
 
+// --- Hot-query indexes (added in the index-audit pass) ---
+//
+// The autoSubmit worker runs every 30s and queries:
+//   find({ status: "in_progress", expiresAt: { $lte: cutoff } })
+// Without a compound index it falls back to a scan of one of the
+// single-field indexes and then a fetch+filter for the other. The
+// compound is the difference between O(n) and O(log n) for that sweep.
+testAttemptSchema.index({ status: 1, expiresAt: 1 }, { name: "worker_expired_inprogress" });
+
+// Admin "attempts for this test" list, optionally filtered by status,
+// always sorted by startedAt desc. The trailing -1 lets Mongo use the
+// index for the sort, not just the filter.
+testAttemptSchema.index(
+  { testId: 1, status: 1, startedAt: -1 },
+  { name: "admin_attempts_by_test" }
+);
+
+// startAttempt's "how many prior submitted attempts does this user
+// have?" cap check. The existing partial unique index covers only
+// in_progress rows, so this fills the gap for the {$ne:"in_progress"}
+// count.
+testAttemptSchema.index(
+  { testId: 1, userId: 1, status: 1 },
+  { name: "attempts_per_user_test_status" }
+);
+
 export const TestAttempt = mongoose.model<ITestAttempt>("TestAttempt", testAttemptSchema);

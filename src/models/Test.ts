@@ -188,4 +188,9 @@ testSchema.pre("save", function (next) {
 testSchema.index({ podId: 1, folderId: 1, status: 1 });
 testSchema.index({ podId: 1, title: 1 });
 
+// Browse page sorts every test list by updatedAt desc. The compound
+// lets a single index cover both the pod-filter and the sort, so
+// pagination doesn't pay an in-memory sort cost per request.
+testSchema.index({ podId: 1, updatedAt: -1 }, { name: "browse_tests_recent" });
+
 export const Test = mongoose.model<ITest>("Test", testSchema);

@@ -97,7 +97,7 @@ describe("submit pipeline — happy path", () => {
       attempt,
       questionId: mcq._id as mongoose.Types.ObjectId,
       answer: { type: "MCQ", selectedOptionId: "opt_1" }, // index 1 is correct
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "MCQ",
     });
 
@@ -137,7 +137,7 @@ describe("submit pipeline — happy path", () => {
       attempt,
       questionId: mcq._id as mongoose.Types.ObjectId,
       answer: { type: "MCQ", selectedOptionId: "opt_1" }, // wrong
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "MCQ",
     });
 
@@ -213,7 +213,7 @@ describe("submit pipeline — partial credit + bonus", () => {
       attempt,
       questionId: msq._id as mongoose.Types.ObjectId,
       answer: { type: "MSQ", selectedOptionIds: ["opt_0"] },
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "MSQ",
     });
 
@@ -249,8 +249,8 @@ describe("submit pipeline — partial credit + bonus", () => {
     const attempt = await startAttemptDirect({ test, user, assignment });
 
     // Get both right.
-    await saveResponse({ attempt, questionId: reg._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String(test.sections[0]!._id), questionType: "MCQ" });
-    await saveResponse({ attempt, questionId: bonus._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String(test.sections[0]!._id), questionType: "MCQ" });
+    await saveResponse({ attempt, questionId: reg._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String((test.sections[0] as any)._id), questionType: "MCQ" });
+    await saveResponse({ attempt, questionId: bonus._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String((test.sections[0] as any)._id), questionType: "MCQ" });
 
     const outcome = await finaliseAttempt({ attemptId: String(attempt._id), reason: "manual" });
     // 5 (regular) + 2 (bonus) = 7 total, max is 5 (bonus not counted in max)
@@ -275,7 +275,7 @@ describe("submit pipeline — idempotency + race", () => {
     });
     const assignment = await makeAssignment({ testId: test._id as mongoose.Types.ObjectId, podId: pod._id as mongoose.Types.ObjectId, createdBy: adminId });
     const attempt = await startAttemptDirect({ test, user, assignment });
-    await saveResponse({ attempt, questionId: q._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String(test.sections[0]!._id), questionType: "MCQ" });
+    await saveResponse({ attempt, questionId: q._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String((test.sections[0] as any)._id), questionType: "MCQ" });
 
     const first = await finaliseAttempt({ attemptId: String(attempt._id), reason: "manual" });
     expect(first?.alreadySubmitted).toBe(false);
@@ -303,7 +303,7 @@ describe("submit pipeline — idempotency + race", () => {
     });
     const assignment = await makeAssignment({ testId: test._id as mongoose.Types.ObjectId, podId: pod._id as mongoose.Types.ObjectId, createdBy: adminId });
     const attempt = await startAttemptDirect({ test, user, assignment });
-    await saveResponse({ attempt, questionId: q._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String(test.sections[0]!._id), questionType: "MCQ" });
+    await saveResponse({ attempt, questionId: q._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String((test.sections[0] as any)._id), questionType: "MCQ" });
 
     // Fire submits in parallel — both call finaliseAttempt at the same time.
     const [a, b] = await Promise.all([
@@ -343,7 +343,7 @@ describe("submit pipeline — free-text routes to pending", () => {
       attempt,
       questionId: essay._id as mongoose.Types.ObjectId,
       answer: { type: "ESSAY", text: "An essay response that should go to manual review." },
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "ESSAY",
     });
 
@@ -376,7 +376,7 @@ describe("submit pipeline — snapshot is authoritative", () => {
       attempt,
       questionId: q._id as mongoose.Types.ObjectId,
       answer: { type: "MCQ", selectedOptionId: "opt_0" }, // correct in snapshot
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "MCQ",
     });
 
@@ -409,7 +409,7 @@ describe("submit pipeline — snapshot is authoritative", () => {
       attempt,
       questionId: q._id as mongoose.Types.ObjectId,
       answer: { type: "TRUE_FALSE", answer: true },
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "TRUE_FALSE",
     });
 
@@ -450,7 +450,7 @@ describe("submit pipeline — late-submission penalty", () => {
       attempt,
       questionId: q._id as mongoose.Types.ObjectId,
       answer: { type: "MCQ", selectedOptionId: "opt_0" }, // correct
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "MCQ",
     });
 
@@ -477,7 +477,7 @@ describe("submit pipeline — auto-submit reason", () => {
     });
     const assignment = await makeAssignment({ testId: test._id as mongoose.Types.ObjectId, podId: pod._id as mongoose.Types.ObjectId, createdBy: adminId });
     const attempt = await startAttemptDirect({ test, user, assignment });
-    await saveResponse({ attempt, questionId: q._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String(test.sections[0]!._id), questionType: "MCQ" });
+    await saveResponse({ attempt, questionId: q._id as mongoose.Types.ObjectId, answer: { type: "MCQ", selectedOptionId: "opt_0" }, sectionId: String((test.sections[0] as any)._id), questionType: "MCQ" });
 
     const outcome = await finaliseAttempt({ attemptId: String(attempt._id), reason: "auto" });
     expect(outcome?.status).toBe("auto_submitted");
@@ -543,7 +543,7 @@ describe("submit pipeline — FILL_BLANK case-insensitive", () => {
           { id: "b_1", answer: "FRANCE" },
         ],
       },
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "FILL_BLANK",
     });
 

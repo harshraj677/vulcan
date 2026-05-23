@@ -49,6 +49,15 @@ const testAssignmentSchema = new Schema<ITestAssignment>(
 testAssignmentSchema.index({ podId: 1, isActive: 1, availableFrom: 1, availableUntil: 1 });
 testAssignmentSchema.index({ targetUserIds: 1, isActive: 1, availableUntil: 1 });
 
+// Admin "assignments for this test" list — sorted by availableFrom desc
+// (the natural "most recent window first" order on the assign page).
+// Without the trailing -1, Mongo can use the index for the filter
+// but has to do a separate in-memory sort.
+testAssignmentSchema.index(
+  { testId: 1, availableFrom: -1 },
+  { name: "assignments_by_test_recent" }
+);
+
 testAssignmentSchema.pre("validate", function (next) {
   if (this.availableUntil && this.availableFrom && this.availableUntil <= this.availableFrom) {
     return next(new Error("availableUntil must be after availableFrom"));

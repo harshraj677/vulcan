@@ -10,7 +10,8 @@
     "test": "vitest run --testTimeout=60000 --hookTimeout=120000",
     "test:watch": "vitest --testTimeout=60000 --hookTimeout=120000",
     "test:integration": "vitest run src/__tests__ --testTimeout=60000 --hookTimeout=120000",
-    "seed:testpod": "tsx src/scripts/seedTestPod.ts"
+    "seed:testpod": "tsx src/scripts/seedTestPod.ts",
+    "db:indexes": "tsx src/scripts/auditTestIndexes.ts"
   },
   "repository": {
     "type": "git",
