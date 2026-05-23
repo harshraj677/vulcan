@@ -268,25 +268,59 @@ export const getTestById = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
+// Optimistic-concurrency guard: when the client sends `_version`, the
+// update only applies if the live doc is still at that version. Two
+// admins editing the same test in different tabs would otherwise let
+// the second saver silently clobber the first — instead we reject the
+// stale write with 409 and the client refetches.
+//
+// `_version` is optional so legacy callers (e.g. the auto-purge cron
+// that toggles `deletedAt`) keep working unchanged. Production-grade
+// admin editing should always send it.
 export const updateTest = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const test = await Test.findById(id);
-    if (!test) {
-      res.status(404).json({ message: "Test not found" });
-      return;
-    }
+    const expectedVersion = req.body?._version;
+
     const fields = [
       "title", "description", "instructions", "mode", "durationSeconds",
       "sections", "proctoringConfig", "maxAttemptsPerStudent",
       "shuffleQuestions", "shuffleOptions", "resultVisibility",
       "includeInLeaderboard", "status", "folderId",
     ];
+    const $set: any = { updatedBy: (req as any).account?._id };
     for (const f of fields) {
-      if (req.body[f] !== undefined) (test as any)[f] = req.body[f];
+      if (req.body[f] !== undefined) $set[f] = req.body[f];
     }
-    (test as any).updatedBy = (req as any).account?._id;
-    await test.save();
+
+    // Single atomic update — filter by (_id, __v) when version is
+    // supplied so a stale write fails the filter and returns null
+    // instead of overwriting newer data. $inc on __v keeps subsequent
+    // updates ordered.
+    const filter: any = { _id: id };
+    if (typeof expectedVersion === "number") filter.__v = expectedVersion;
+
+    const test = await Test.findOneAndUpdate(
+      filter,
+      { $set, $inc: { __v: 1 } },
+      { new: true, runValidators: true }
+    );
+
+    if (!test) {
+      // Either the doc doesn't exist, or the version was stale. Differ
+      // the response so the client can act accordingly.
+      const stillThere = await Test.findById(id).select("_id __v").lean();
+      if (!stillThere) {
+        res.status(404).json({ message: "Test not found" });
+      } else {
+        res.status(409).json({
+          message: "This test was edited by someone else. Reload to see the latest version.",
+          conflict: true,
+          currentVersion: (stillThere as any).__v,
+        });
+      }
+      return;
+    }
     res.status(200).json({ message: "Test updated", test });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to update test" });
@@ -506,19 +540,39 @@ export const listAssignments = async (req: Request, res: Response): Promise<void
 export const updateAssignment = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const a = await TestAssignment.findById(id);
-    if (!a) {
-      res.status(404).json({ message: "Assignment not found" });
-      return;
-    }
+    const expectedVersion = req.body?._version;
+
+    const $set: any = {};
     const fields = ["targetUserIds", "availableFrom", "availableUntil", "maxAttemptsOverride", "modeOverride", "notes", "isActive"];
     for (const f of fields) {
       if (req.body[f] !== undefined) {
-        if (f === "availableFrom" || f === "availableUntil") (a as any)[f] = new Date(req.body[f]);
-        else (a as any)[f] = req.body[f];
+        if (f === "availableFrom" || f === "availableUntil") $set[f] = new Date(req.body[f]);
+        else $set[f] = req.body[f];
       }
     }
-    await a.save();
+
+    const filter: any = { _id: id };
+    if (typeof expectedVersion === "number") filter.__v = expectedVersion;
+
+    const a = await TestAssignment.findOneAndUpdate(
+      filter,
+      { $set, $inc: { __v: 1 } },
+      { new: true, runValidators: true }
+    );
+
+    if (!a) {
+      const stillThere = await TestAssignment.findById(id).select("_id __v").lean();
+      if (!stillThere) {
+        res.status(404).json({ message: "Assignment not found" });
+      } else {
+        res.status(409).json({
+          message: "This assignment was edited by someone else. Reload to see the latest.",
+          conflict: true,
+          currentVersion: (stillThere as any).__v,
+        });
+      }
+      return;
+    }
     res.status(200).json({ message: "Assignment updated", assignment: a });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to update assignment" });
