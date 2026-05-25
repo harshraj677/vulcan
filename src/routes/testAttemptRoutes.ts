@@ -9,6 +9,7 @@ import {
   submitAttempt,
   getAttemptResults,
   flagQuestionDuringAttempt,
+  heartbeatAttempt,
 } from "../controllers/testAttemptController.js";
 import { protect } from "../middlewares/authMiddleware.js";
 import { validate } from "../middlewares/validate.js";
@@ -59,5 +60,9 @@ router.post(
   validate(flagQuestionSchema),
   flagQuestionDuringAttempt as RequestHandler
 );
+
+// Client heartbeat — proves the proctoring listeners are still
+// running. Idempotent + no body required.
+router.post("/attempt/:attemptId/heartbeat", heartbeatAttempt as RequestHandler);
 
 export default router;

@@ -121,6 +121,20 @@ export interface ITestAttempt extends Document {
   // Penalty applied if the attempt was submitted past the assignment
   // window (late submission). Affects scoreSummary.totalAwarded.
   latePenaltyPercent?: number;
+  // Last time the client pinged. Heartbeats run every ~30s during an
+  // active attempt; long gaps indicate the browser was offline or the
+  // proctoring client was tampered with.
+  lastHeartbeatAt?: Date | null;
+  heartbeatGapsCount?: number; // # of >2× expected interval gaps recorded
+  // Server-detected anomalies surfaced on the attempt detail page. Set
+  // by the submit handler and the heartbeat handler, never by the
+  // client directly.
+  //   - "no-heartbeat"            never received a heartbeat during attempt
+  //   - "heartbeat-gap"           a single >120s gap during active attempt
+  //   - "violation-kind-mismatch" client reported violations the config doesn't enforce
+  //   - "violation-count-overshoot" reported violations exceed maxViolations but reason wasn't "violation"
+  //   - "zero-violations-strict"  strict proctoring config but zero violations reported
+  suspiciousFlags?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -195,6 +209,9 @@ const testAttemptSchema = new Schema<ITestAttempt>(
     manualScoreOverride: { type: Number, default: null },
     manualScoreNote: { type: String, default: "" },
     latePenaltyPercent: { type: Number, default: 0 },
+    lastHeartbeatAt: { type: Date, default: null },
+    heartbeatGapsCount: { type: Number, default: 0 },
+    suspiciousFlags: { type: [String], default: [] },
     // Schemaless Mixed for the snapshot — its shape is fully described
     // by IAttemptTestSnapshot but Mongoose Mixed sidesteps the cost of
     // duplicating the entire Test schema graph here.

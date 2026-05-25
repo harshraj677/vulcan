@@ -15,6 +15,7 @@ import { resolveSectionPool } from "../services/poolResolver.service.js";
 import { TestQuestionFlag } from "../models/TestQuestionFlag.js";
 import { emitTestEvent } from "../services/testLiveStream.service.js";
 import { finaliseAttempt } from "../services/autoSubmit.service.js";
+import { classifyHeartbeat } from "../services/proctoringValidator.service.js";
 
 // All routes here are student-facing. `req.user._id` is the authenticated
 // student. Admin grading lives in testController.ts.
@@ -658,6 +659,48 @@ export const flagQuestionDuringAttempt = async (
     res.status(200).json({ flag });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to flag question" });
+  }
+};
+
+// Client heartbeat — proves the test-taking page is still alive +
+// running its proctoring listeners. Atomic findOneAndUpdate so a
+// concurrent submit transaction doesn't race-corrupt the heartbeat
+// fields. We always record `lastHeartbeatAt`; we additionally bump
+// `heartbeatGapsCount` when the gap since the last ping exceeds the
+// threshold (signals a network blip OR a proctoring-disabled tab
+// that came back to send a single heartbeat to look clean).
+export const heartbeatAttempt = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = getUserId(req);
+    if (!userId) {
+      res.status(401).json({ message: "Unauthorised" });
+      return;
+    }
+    const { attemptId } = req.params;
+    const attempt = await TestAttempt.findById(attemptId).select("userId status lastHeartbeatAt heartbeatGapsCount");
+    if (!attempt) {
+      res.status(404).json({ message: "Attempt not found" });
+      return;
+    }
+    if (String(attempt.userId) !== String(userId)) {
+      res.status(403).json({ message: "Not your attempt" });
+      return;
+    }
+    if (attempt.status !== "in_progress") {
+      // Heartbeats only make sense while the attempt is running.
+      // We answer 200 (not 409) so a client that crashed after submit
+      // doesn't spam errors on the next page load.
+      res.status(200).json({ ok: true, status: attempt.status });
+      return;
+    }
+    const now = new Date();
+    const { isGap } = classifyHeartbeat(attempt.lastHeartbeatAt ?? null, now);
+    const update: any = { $set: { lastHeartbeatAt: now } };
+    if (isGap) update.$inc = { heartbeatGapsCount: 1 };
+    await TestAttempt.findByIdAndUpdate(attemptId, update);
+    res.status(200).json({ ok: true });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to record heartbeat" });
   }
 };
 

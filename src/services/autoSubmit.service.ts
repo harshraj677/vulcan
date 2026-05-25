@@ -10,6 +10,7 @@ import { TestAssignment } from "../models/TestAssignment.js";
 import { TestResponse } from "../models/TestResponse.js";
 import { gradeAnswer } from "./testGrading.service.js";
 import { emitTestEvent } from "./testLiveStream.service.js";
+import { auditProctoring } from "./proctoringValidator.service.js";
 
 export interface SubmitOutcome {
   attemptId: string;
@@ -195,6 +196,27 @@ export async function finaliseAttempt(opts: {
         skippedCount: skipped,
       };
       claimed.latePenaltyPercent = latePenaltyPercent;
+
+      // 4. Server-side proctoring audit. The client's violation
+      // payload is annotated against the test's proctoringConfig.
+      // We don't reject the submit on suspicion — we flag it for
+      // admin review on the attempt detail page. Determined cheaters
+      // need browser-kiosk to truly defeat; this catches lazy
+      // tamper-then-submit-clean attempts.
+      const auditResult = auditProctoring({
+        config: snapshot.proctoringConfig,
+        violations: claimed.violations || [],
+        attemptDurationSeconds: claimed.testSnapshot?.durationSeconds ?? 0,
+        lastHeartbeatAt: claimed.lastHeartbeatAt ?? null,
+        heartbeatGapsCount: claimed.heartbeatGapsCount ?? 0,
+        submittedAt: claimed.submittedAt!,
+        startedAt: claimed.startedAt,
+        reason: opts.reason,
+      });
+      if (auditResult.flags.length) {
+        claimed.suspiciousFlags = auditResult.flags;
+      }
+
       await claimed.save({ session });
 
       outcome = {
