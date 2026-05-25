@@ -23,6 +23,26 @@ export interface ITestQuestionRef {
   order: number;     // explicit ordering within the section
 }
 
+// Dynamic-pool spec for sections that draw questions from a folder /
+// folder list at attempt-start time rather than baking a fixed list
+// into the test. Per-attempt sampling means two students see different
+// questions from the same pool; same student resuming sees the same
+// set because the snapshot freezes the resolved IDs.
+//
+// `quotas` overrides `count` when set — counts come from the sum of
+// easy + medium + hard. When `quotas` is unset, `count` drives a
+// flat uniform sample across the filtered pool.
+export interface ISectionPoolSpec {
+  folderIds: Types.ObjectId[];       // pool draws from these folders (union)
+  bankId?: string;                    // optional restriction
+  count: number;                      // total to draw (or sum-of-quotas)
+  types?: string[];                   // QuestionType filter
+  difficulties?: number[];            // 1=easy 2=medium 3=hard
+  subjects?: string[];
+  topics?: string[];
+  quotas?: { easy?: number; medium?: number; hard?: number };
+}
+
 export interface ITestSection {
   title: string;
   description?: string;
@@ -31,7 +51,13 @@ export interface ITestSection {
   defaultNegativeMarks: number;
   durationSeconds?: number | null; // optional per-section timer
   allowPartialCredit: boolean;     // affects MSQ/MATCH/FILL_BLANK grading
+  // A section uses ONE of these two modes:
+  //   - questions[]: explicit list (manual selection)
+  //   - pool:        dynamic resolution at attempt start
+  // When pool is set, `questions[]` is empty at create time and gets
+  // populated per-attempt inside the testSnapshot.
   questions: ITestQuestionRef[];
+  pool?: ISectionPoolSpec | null;
 }
 
 // Must round-trip with the Quizing app's ProctoringConfig type. Field
@@ -91,6 +117,24 @@ const questionRefSchema = new Schema<ITestQuestionRef>(
   { _id: false }
 );
 
+const poolSpecSchema = new Schema<ISectionPoolSpec>(
+  {
+    folderIds: [{ type: Schema.Types.ObjectId, ref: "QuestionFolder" }],
+    bankId: { type: String },
+    count: { type: Number, required: true, min: 1, max: 200 },
+    types: { type: [String], default: [] },
+    difficulties: { type: [Number], default: [] },
+    subjects: { type: [String], default: [] },
+    topics: { type: [String], default: [] },
+    quotas: {
+      easy: { type: Number, default: 0, min: 0 },
+      medium: { type: Number, default: 0, min: 0 },
+      hard: { type: Number, default: 0, min: 0 },
+    },
+  },
+  { _id: false }
+);
+
 const sectionSchema = new Schema<ITestSection>(
   {
     title: { type: String, required: true, trim: true },
@@ -101,6 +145,7 @@ const sectionSchema = new Schema<ITestSection>(
     durationSeconds: { type: Number, default: null, min: 0 },
     allowPartialCredit: { type: Boolean, default: true },
     questions: { type: [questionRefSchema], default: [] },
+    pool: { type: poolSpecSchema, default: null },
   },
   { _id: true }
 );
@@ -169,15 +214,28 @@ testSchema.pre(
 
 // Keep totalQuestions/totalMarks in sync with sections on every save.
 // Computed on save (not on every read) because list pages want it cheap.
+//
+// Pool sections contribute by their declared `count` × `defaultMarks`
+// since the actual question identities are only resolved at
+// attempt-start. Without this admins would see "0 questions / 0 marks"
+// on a pool-only test, which would be confusing.
 testSchema.pre("save", function (next) {
   let qCount = 0;
   let marks = 0;
   for (const sec of this.sections) {
-    for (const q of sec.questions) {
-      qCount += 1;
-      if (q.isBonus) continue;
-      const m = q.marks ?? sec.defaultMarks ?? 0;
-      marks += m;
+    if (sec.pool && sec.pool.count > 0 && sec.questions.length === 0) {
+      const poolCount = sec.pool.quotas
+        ? (sec.pool.quotas.easy || 0) + (sec.pool.quotas.medium || 0) + (sec.pool.quotas.hard || 0)
+        : sec.pool.count;
+      qCount += poolCount;
+      marks += poolCount * (sec.defaultMarks ?? 0);
+    } else {
+      for (const q of sec.questions) {
+        qCount += 1;
+        if (q.isBonus) continue;
+        const m = q.marks ?? sec.defaultMarks ?? 0;
+        marks += m;
+      }
     }
   }
   this.totalQuestions = qCount;

@@ -26,6 +26,7 @@ import {
   gradeResponse,
   // Pod views (derived from TestAssignment)
   getPodAssignedTests,
+  previewPool,
   // Production features
   aiGradeResponseHandler,
   bulkMoveTests,
@@ -84,6 +85,9 @@ router.post("/", validate(createTestSchema), createTest as RequestHandler);
 // Mongoose transaction; an assignment failure rolls the test back.
 router.post("/with-assignment", validate(createWithAssignmentSchema), createTestAndAssign as RequestHandler);
 router.get("/", listTests as RequestHandler);
+
+// --- Pool preview (admin sizing for dynamic-pool sections) ---
+router.post("/pool-preview", previewPool as RequestHandler);
 
 // --- Bulk ops (POST so they don't collide with GET /:id, but listed
 //      here so file is grouped sensibly) ---

@@ -11,6 +11,7 @@ import {
   sanitizeQuestionForStudent,
   seededShuffle,
 } from "../services/testGrading.service.js";
+import { resolveSectionPool } from "../services/poolResolver.service.js";
 import { TestQuestionFlag } from "../models/TestQuestionFlag.js";
 import { emitTestEvent } from "../services/testLiveStream.service.js";
 import { finaliseAttempt } from "../services/autoSubmit.service.js";
@@ -243,14 +244,46 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
     // Build deterministic question order. Seed = `${userId}:${testId}:${attemptNumber}`.
     const attemptNumber = priorCount + 1;
     const seed = `${userId.toString()}:${testId}:${attemptNumber}`;
+
+    // Resolve any pool-mode sections into concrete question IDs.
+    // Pool sections have `pool` set + empty `questions`; manual
+    // sections have `questions` populated and `pool` unset. The
+    // resolver runs once per attempt and its output is what gets
+    // snapshotted, so a student resuming sees exactly the same
+    // questions even if the source folder gains/loses questions.
+    const sectionPicks = new Map<string, Array<{
+      questionId: any; marks: number | null; negativeMarks: number | null; isBonus: boolean;
+    }>>();
+    for (const sec of test.sections as any[]) {
+      const sectionId = String(sec._id);
+      if (sec.pool && (!sec.questions || sec.questions.length === 0)) {
+        const sectionSeed = `${seed}:section:${sectionId}`;
+        const picks = await resolveSectionPool({
+          spec: sec.pool,
+          podId: assignment.podId,
+          seed: sectionSeed,
+        });
+        // Pool picks share section-level marks defaults — we don't have
+        // per-question overrides in a pool because the question identity
+        // isn't known at admin time.
+        sectionPicks.set(sectionId, picks.map((p) => ({
+          questionId: p.questionId,
+          marks: null,
+          negativeMarks: null,
+          isBonus: false,
+        })));
+      } else {
+        sectionPicks.set(sectionId, sec.questions.slice().sort((a: any, b: any) => a.order - b.order));
+      }
+    }
+
     const order = test.sections.map((sec: any) => {
-      const qIds = sec.questions
-        .slice()
-        .sort((a: any, b: any) => a.order - b.order)
-        .map((q: any) => q.questionId);
+      const sectionId = String(sec._id);
+      const picks = sectionPicks.get(sectionId) || [];
+      const qIds = picks.map((q: any) => q.questionId);
       return {
-        sectionId: String(sec._id),
-        questionIds: test.shuffleQuestions ? seededShuffle(qIds, seed + sec._id) : qIds,
+        sectionId,
+        questionIds: test.shuffleQuestions ? seededShuffle(qIds, seed + sectionId) : qIds,
       };
     });
 
@@ -279,10 +312,15 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
         const sectionId = String(sec._id);
         // The questions inside the snapshot follow the *attempt's*
         // (possibly shuffled) order, not the section's static order.
+        // For pool sections, look refs up from the resolved picks
+        // map; for manual sections, the section already has them.
+        const picksForSection = sectionPicks.get(sectionId) || [];
         const ordered = (order.find((o) => o.sectionId === sectionId)?.questionIds || []).map(
           (qid: any, idx: number) => {
             const live = qById.get(String(qid));
-            const ref = sec.questions.find((qr: any) => String(qr.questionId) === String(qid));
+            const ref =
+              picksForSection.find((qr: any) => String(qr.questionId) === String(qid)) ||
+              sec.questions.find((qr: any) => String(qr.questionId) === String(qid));
             return {
               questionId: qid,
               marks: ref?.marks ?? null,

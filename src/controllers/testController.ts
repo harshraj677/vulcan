@@ -10,6 +10,7 @@ import { TestAuditLog } from "../models/TestAuditLog.js";
 import { TestQuestionFlag } from "../models/TestQuestionFlag.js";
 import { Pod } from "../models/Pod.js";
 import { Question } from "../models/Question.js";
+import { previewPoolSize } from "../services/poolResolver.service.js";
 import { recordTestAudit } from "../services/testAudit.service.js";
 import { subscribeToTest } from "../services/testLiveStream.service.js";
 import { renderReportCardPDF } from "../services/reportCardPdf.service.js";
@@ -368,6 +369,30 @@ export const duplicateTest = async (req: Request, res: Response): Promise<void> 
     res.status(201).json({ message: "Test duplicated", test });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to duplicate test" });
+  }
+};
+
+// ==================== POOL PREVIEW ====================
+
+// POST /tests/pool-preview — returns total candidate count, breakdown
+// by difficulty + question type, for a hypothetical pool spec. Called
+// by the admin "pool mode" UI as the teacher adjusts filters so they
+// can size the pool before saving the test. Read-only, idempotent.
+export const previewPool = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spec = req.body || {};
+    if (!spec.folderIds || !Array.isArray(spec.folderIds) || spec.folderIds.length === 0) {
+      res.status(200).json({
+        total: 0,
+        byDifficulty: { easy: 0, medium: 0, hard: 0, unknown: 0 },
+        byType: {},
+      });
+      return;
+    }
+    const sizing = await previewPoolSize(spec);
+    res.status(200).json(sizing);
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to preview pool" });
   }
 };
 
