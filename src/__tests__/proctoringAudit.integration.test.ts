@@ -199,7 +199,7 @@ describe("finaliseAttempt — audit integration", () => {
       attempt,
       questionId: q._id as mongoose.Types.ObjectId,
       answer: { type: "MCQ", selectedOptionId: "opt_0" },
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "MCQ",
     });
 
@@ -233,7 +233,7 @@ describe("finaliseAttempt — audit integration", () => {
       attempt,
       questionId: q._id as mongoose.Types.ObjectId,
       answer: { type: "MCQ", selectedOptionId: "opt_0" },
-      sectionId: String(test.sections[0]!._id),
+      sectionId: String((test.sections[0] as any)._id),
       questionType: "MCQ",
     });
 
