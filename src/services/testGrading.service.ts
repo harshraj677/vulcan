@@ -291,6 +291,13 @@ export function gradeAnswer(q: IQuestion, answer: any, opts: GradeOptions): Grad
     case "SHORT_ANSWER":
     case "ESSAY":
       return gradeFreeText();
+    case "CODING":
+    case "CASE_STUDY":
+    case "TABLE":
+      // Manual review for v2 — these submissions are stored but graded
+      // by a teacher (or a future LLM/test-runner) rather than the
+      // engine. Marks awarded = 0 until manually scored.
+      return { isCorrect: false, isPartial: false, partialRatio: 0, marksAwarded: 0, needsManualReview: true };
     default:
       // Type outside the v1 allowlist — fail closed (zero), mark for
       // review so the misconfiguration is visible rather than silent.
@@ -381,8 +388,88 @@ export function sanitizeQuestionForStudent(q: any, ctx: SanitizeContext): any {
     }
     case "SHORT_ANSWER":
     case "ESSAY":
-      payload = { type: q.type, wordLimit: p.wordLimit, minWords: p.minWords };
+      payload = {
+        type: q.type,
+        // ESSAY uses maxWords; SHORT_ANSWER uses neither in the admin form,
+        // but accept wordLimit as a synonym for backwards compatibility.
+        maxWords: p.maxWords ?? p.wordLimit,
+        minWords: p.minWords,
+      };
       break;
+    case "CODING":
+      // Expose: language label, starter code, visible (non-hidden) test
+      // cases, and a soft time limit. NEVER expose solutionCode or hidden
+      // test cases — those are the answer key.
+      payload = {
+        type: "CODING",
+        language: p.language || "javascript",
+        starterCode: p.starterCode || "",
+        timeLimitSeconds: p.timeLimitSeconds,
+        sampleTestCases: (p.testCases || [])
+          .filter((tc: any) => !tc.isHidden)
+          .map((tc: any) => ({ input: tc.input, expectedOutput: tc.expectedOutput })),
+      };
+      break;
+    case "CASE_STUDY": {
+      // Recursively sanitize each sub-question so its correct answers
+      // get stripped too. Use a fresh sectionId-style ctx per sub since
+      // the student renderer treats sub-questions as standalone inputs.
+      const subQuestions = (p.subQuestions || []).map((sq: any, i: number) => {
+        const fauxSub = {
+          _id: `${id}_sub_${i}`,
+          type: sq.type,
+          content: sq.content,
+          payload: sq.payload || {},
+        };
+        const sanitized = sanitizeQuestionForStudent(fauxSub, {
+          sectionId: ctx.sectionId,
+          marks: sq.marks ?? undefined,
+          negativeMarks: undefined,
+          isBonus: !!sq.bonus,
+          shuffleSeed: ctx.shuffleSeed ? `${ctx.shuffleSeed}:case:${i}` : undefined,
+        });
+        return {
+          id: `${id}_sub_${i}`,
+          type: sq.type,
+          content: sq.content,
+          marks: sq.marks ?? null,
+          bonus: !!sq.bonus,
+          payload: sanitized.payload,
+        };
+      });
+      payload = {
+        type: "CASE_STUDY",
+        passage: p.passage || "",
+        passageMedia: p.passageMedia || [],
+        subQuestions,
+      };
+      break;
+    }
+    case "TABLE": {
+      // For cell_fill mode, expose the table shell + blank positions but
+      // NOT the accepted answers per blank. For sub_questions mode,
+      // recursively sanitize. For essay/short_answer modes the table is
+      // pure stimulus — no answer surface beyond a text area.
+      const answerType = p.answerType || "cell_fill";
+      payload = {
+        type: "TABLE",
+        headers: p.headers || [],
+        rows: p.rows || [],
+        caption: p.caption,
+        source: p.source,
+        answerType,
+        // Strip acceptedAnswers; keep only row+col positions.
+        blanks: (p.blanks || []).map((b: any, i: number) => ({
+          id: `tb_${i}`,
+          row: b.row,
+          col: b.col,
+          caseSensitive: !!b.caseSensitive,
+        })),
+        maxWords: p.maxWords,
+        minWords: p.minWords,
+      };
+      break;
+    }
     default:
       payload = { type: q.type };
   }

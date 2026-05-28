@@ -163,22 +163,42 @@ export const getTestInfoForStudent = async (req: Request, res: Response): Promis
       res.status(404).json({ message: "Test not found" });
       return;
     }
-    // Best-effort: surface the assignment-specific attemptsAllowed if
-    // there's an active assignment for this user. Avoids the dashboard
-    // showing the test default when the assignment overrode it.
+    // When multiple assignments target this user we take the MOST
+    // PERMISSIVE cap + the latest window, so the pre-test page mirrors
+    // exactly what startAttempt will enforce. Without this, the student
+    // could see "Attempt 1 of 1" and still be allowed in (or vice
+    // versa) because the displayed cap came from a different assignment
+    // than the one the server actually picks at start time.
     const userId = getUserId(req);
-    let assignment: any = null;
+    let effectiveAssignment: any = null;
     if (userId) {
       const now = new Date();
-      assignment = await TestAssignment.findOne({
+      const activeForUser = await TestAssignment.find({
         testId,
         isActive: true,
         availableFrom: { $lte: now },
         availableUntil: { $gte: now },
         $or: [{ targetUserIds: userId }, { targetUserIds: { $size: 0 } }],
       }).lean();
+      if (activeForUser.length > 0) {
+        const testDefault = test.maxAttemptsPerStudent ?? 1;
+        const caps = activeForUser.map((a: any) =>
+          a.maxAttemptsOverride === null || a.maxAttemptsOverride === undefined
+            ? testDefault
+            : a.maxAttemptsOverride,
+        );
+        const effectiveCap = caps.some((c) => c === 0) ? 0 : Math.max(...caps);
+        // Synthesize an "effective" assignment so toClientTestInfo picks
+        // up the merged cap + the newest window. Keep modeOverride from
+        // the assignment whose cap won, when possible.
+        const winning = activeForUser.find((a: any) => {
+          const c = a.maxAttemptsOverride ?? testDefault;
+          return effectiveCap === 0 ? c === 0 : c === effectiveCap;
+        }) || activeForUser[0];
+        effectiveAssignment = { ...winning, maxAttemptsOverride: effectiveCap };
+      }
     }
-    res.status(200).json({ test: toClientTestInfo(test, assignment) });
+    res.status(200).json({ test: toClientTestInfo(test, effectiveAssignment) });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to fetch test info" });
   }
@@ -233,12 +253,38 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
     }
 
     // Enforce attempt cap.
-    const cap = assignment.maxAttemptsOverride ?? test.maxAttemptsPerStudent ?? 1;
+    //
+    // A single test can have multiple active assignments (admin re-runs,
+    // overlapping windows). Each may carry a different maxAttemptsOverride.
+    // The effective cap for this student is the MOST PERMISSIVE across
+    // all currently-active assignments — so an admin who raises the
+    // override on a fresh assignment grants the retake regardless of
+    // which other assignments still exist. 0 means unlimited; if ANY
+    // assignment is unlimited, the cap is unlimited.
+    const activeForUser = await TestAssignment.find({
+      testId,
+      isActive: true,
+      availableFrom: { $lte: now },
+      availableUntil: { $gte: now },
+      $or: [{ targetUserIds: userId }, { targetUserIds: { $size: 0 } }],
+    }).lean();
+    const testDefault = test.maxAttemptsPerStudent ?? 1;
+    const caps = activeForUser.map((a: any) =>
+      a.maxAttemptsOverride === null || a.maxAttemptsOverride === undefined
+        ? testDefault
+        : a.maxAttemptsOverride,
+    );
+    // 0 = unlimited wins; otherwise take max.
+    const cap = caps.some((c) => c === 0) ? 0 : (caps.length ? Math.max(...caps) : testDefault);
+
+    // priorCount only counts attempts the student actually finished
+    // (submitted / auto_submitted / abandoned). In-progress and orphaned
+    // attempts don't burn the quota.
     const priorCount = await TestAttempt.countDocuments({
-      userId, testId, status: { $ne: "in_progress" },
+      userId, testId, status: { $in: ["submitted", "auto_submitted", "abandoned"] },
     });
     if (cap > 0 && priorCount >= cap) {
-      res.status(403).json({ message: "Max attempts reached" });
+      res.status(403).json({ message: `Max attempts reached (${priorCount}/${cap}). Ask your teacher to re-assign with a higher attempt cap.` });
       return;
     }
 

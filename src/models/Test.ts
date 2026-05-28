@@ -224,9 +224,15 @@ testSchema.pre("save", function (next) {
   let marks = 0;
   for (const sec of this.sections) {
     if (sec.pool && sec.pool.count > 0 && sec.questions.length === 0) {
-      const poolCount = sec.pool.quotas
-        ? (sec.pool.quotas.easy || 0) + (sec.pool.quotas.medium || 0) + (sec.pool.quotas.hard || 0)
-        : sec.pool.count;
+      // Quotas (easy/medium/hard) are only meaningful when at least one
+      // is non-zero. Mongoose's default `{0,0,0}` for `quotas` would
+      // otherwise short-circuit the sum to zero even when `count` says
+      // we want 10 questions — silently breaking pool-mode templates.
+      const quotas = sec.pool.quotas;
+      const quotaSum = quotas
+        ? (quotas.easy || 0) + (quotas.medium || 0) + (quotas.hard || 0)
+        : 0;
+      const poolCount = quotaSum > 0 ? quotaSum : sec.pool.count;
       qCount += poolCount;
       marks += poolCount * (sec.defaultMarks ?? 0);
     } else {

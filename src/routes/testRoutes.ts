@@ -33,6 +33,9 @@ import {
   bulkDeleteTests,
   bulkChangeStatus,
   bulkAssignTest,
+  getRetakeStats,
+  getTestAnalytics,
+  checkAssignmentConflicts,
   exportAttemptsCSV,
   exportAttemptsXLSX,
   listTrash,
@@ -95,6 +98,18 @@ router.post("/bulk-move", validate(bulkMoveSchema), bulkMoveTests as RequestHand
 router.post("/bulk-delete", validate(bulkDeleteSchema), bulkDeleteTests as RequestHandler);
 router.post("/bulk-status", validate(bulkStatusSchema), bulkChangeStatus as RequestHandler);
 router.post("/bulk-assign", validate(bulkAssignSchema), bulkAssignTest as RequestHandler);
+
+// Retake stats for a test across one or more pods. Used by the admin
+// assign UI to surface "N students have already submitted" so the
+// teacher knows whether to bump maxAttemptsOverride.
+router.get("/:testId/retake-stats", getRetakeStats as RequestHandler);
+
+// Aggregate analytics for the admin results dashboard.
+router.get("/:testId/analytics", getTestAnalytics as RequestHandler);
+
+// Read-only conflict preview. Admin UI calls this when the pod set or
+// time window changes so it can warn before submit.
+router.post("/:testId/check-conflicts", checkAssignmentConflicts as RequestHandler);
 
 // --- Assignments (must be BEFORE /:id) ---
 router.post("/assignments", validate(assignmentSchema), createAssignment as RequestHandler);

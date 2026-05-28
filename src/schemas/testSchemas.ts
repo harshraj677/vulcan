@@ -27,16 +27,60 @@ const questionRefSchema = z.object({
   order: z.number().int().min(0),
 });
 
-export const sectionSchema = z.object({
-  title: z.string().trim().min(1).max(200),
-  description: z.string().max(2000).default(""),
-  order: z.number().int().min(0),
-  defaultMarks: z.number().min(0).max(1000).default(1),
-  defaultNegativeMarks: z.number().min(0).max(1000).default(0),
-  durationSeconds: z.number().int().min(0).nullable().optional(),
-  allowPartialCredit: z.boolean().default(true),
-  questions: z.array(questionRefSchema).default([]),
+// Dynamic pool spec — used when a section is configured to pick N
+// random questions from one or more folders at attempt start instead
+// of using a fixed question list. Must round-trip with ISectionPoolSpec
+// on the Mongoose model; without this case in the zod schema the
+// passthrough silently strips `pool` and the section saves with no
+// questions, leaving the admin with a "0 questions" test.
+const poolSpecSchema = z.object({
+  folderIds: z.array(objectId).default([]),
+  bankId: z.string().optional(),
+  count: z.number().int().min(0).max(500),
+  types: z.array(z.string()).optional(),
+  difficulties: z.array(z.number().int().min(1).max(5)).optional(),
+  subjects: z.array(z.string()).optional(),
+  topics: z.array(z.string()).optional(),
+  quotas: z
+    .object({
+      easy: z.number().int().min(0).optional(),
+      medium: z.number().int().min(0).optional(),
+      hard: z.number().int().min(0).optional(),
+    })
+    .optional(),
 });
+
+export const sectionSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().max(2000).default(""),
+    order: z.number().int().min(0),
+    defaultMarks: z.number().min(0).max(1000).default(1),
+    defaultNegativeMarks: z.number().min(0).max(1000).default(0),
+    durationSeconds: z.number().int().min(0).nullable().optional(),
+    allowPartialCredit: z.boolean().default(true),
+    questions: z.array(questionRefSchema).default([]),
+    pool: poolSpecSchema.nullable().optional(),
+  })
+  // A pool section is unrunnable without folders to draw from. Catching
+  // this at validation time avoids the "saved successfully but students
+  // see 0 questions" silent failure we hit before.
+  .refine(
+    (s) => {
+      // Only enforce when the section is actually in pool mode (no
+      // explicit questions AND pool is set with count > 0). Draft tests
+      // can still be saved with empty placeholder pool sections so
+      // teachers can iterate; the check only blocks the "ready" state.
+      if (!s.pool || (s.pool.count ?? 0) === 0) return true;
+      if (s.questions && s.questions.length > 0) return true;
+      return Array.isArray(s.pool.folderIds) && s.pool.folderIds.length > 0;
+    },
+    {
+      path: ["pool", "folderIds"],
+      message:
+        "Pool section needs at least one folder to draw from — otherwise students see a blank test.",
+    },
+  );
 
 export const createTestSchema = z.object({
   podId: objectId,

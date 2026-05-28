@@ -294,6 +294,38 @@ export const updateTest = async (req: Request, res: Response): Promise<void> => 
       if (req.body[f] !== undefined) $set[f] = req.body[f];
     }
 
+    // Mongoose's pre('save') hook recomputes totalQuestions and
+    // totalMarks from sections, but findOneAndUpdate doesn't fire it.
+    // Without this the admin saves new questions but the assign page
+    // still shows "0 questions" — totalQuestions never gets updated.
+    // Mirror the model's hook here when sections are part of the patch.
+    if (Array.isArray($set.sections)) {
+      let qCount = 0;
+      let marks = 0;
+      for (const sec of $set.sections as any[]) {
+        if (sec.pool && sec.pool.count > 0 && (!sec.questions || sec.questions.length === 0)) {
+          // Mirror Test pre-save: only use quota sum when at least one
+          // quota is non-zero; otherwise fall back to count.
+          const quotas = sec.pool.quotas;
+          const quotaSum = quotas
+            ? (quotas.easy || 0) + (quotas.medium || 0) + (quotas.hard || 0)
+            : 0;
+          const poolCount = quotaSum > 0 ? quotaSum : sec.pool.count;
+          qCount += poolCount;
+          marks += poolCount * (sec.defaultMarks ?? 0);
+        } else {
+          for (const q of (sec.questions || [])) {
+            qCount += 1;
+            if (q.isBonus) continue;
+            const m = q.marks ?? sec.defaultMarks ?? 0;
+            marks += m;
+          }
+        }
+      }
+      $set.totalQuestions = qCount;
+      $set.totalMarks = marks;
+    }
+
     // Single atomic update — filter by (_id, __v) when version is
     // supplied so a stale write fails the filter and returns null
     // instead of overwriting newer data. $inc on __v keeps subsequent
@@ -486,6 +518,68 @@ export const createTestAndAssign = async (
 
 // ==================== ASSIGNMENTS ====================
 
+// Find active assignments whose time window overlaps the proposed one
+// AND target the same pod. Two assignments overlap when each starts
+// before the other ends:  a.from <= b.until  AND  a.until >= b.from.
+//
+// This is the dedup spine. Used by:
+//   - createAssignment / bulkAssignTest to detect conflicts before insert
+//   - checkAssignmentConflicts so the admin UI can warn before submit
+async function findOverlappingAssignments(
+  testId: string,
+  podIds: string[],
+  from: Date,
+  until: Date,
+  excludeAssignmentId?: string,
+): Promise<any[]> {
+  const filter: any = {
+    testId,
+    podId: { $in: podIds },
+    isActive: true,
+    // Standard interval-overlap predicate.
+    availableFrom: { $lte: until },
+    availableUntil: { $gte: from },
+  };
+  if (excludeAssignmentId) filter._id = { $ne: excludeAssignmentId };
+  return TestAssignment.find(filter).populate("podId", "name").lean();
+}
+
+// Read-only endpoint the admin UI calls to preview conflicts before
+// submitting. Returns the conflicting assignments grouped per pod so
+// the UI can show "Pod X already has an active assignment for this
+// test (5/28 – 6/5)" before the admin hits Create.
+export const checkAssignmentConflicts = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { testId } = req.params;
+    const { podIds, availableFrom, availableUntil } = req.body || {};
+    if (!testId || !Array.isArray(podIds) || podIds.length === 0 || !availableFrom || !availableUntil) {
+      res.status(400).json({ message: "testId, podIds, availableFrom, availableUntil required" });
+      return;
+    }
+    const from = new Date(availableFrom);
+    const until = new Date(availableUntil);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(until.getTime()) || until <= from) {
+      res.status(400).json({ message: "Invalid time window" });
+      return;
+    }
+    const conflicts = await findOverlappingAssignments(testId, podIds, from, until);
+    res.status(200).json({
+      conflicts: conflicts.map((c: any) => ({
+        _id: String(c._id),
+        podId: typeof c.podId === "object" ? String(c.podId._id) : String(c.podId),
+        podName: typeof c.podId === "object" ? c.podId.name : undefined,
+        availableFrom: c.availableFrom,
+        availableUntil: c.availableUntil,
+        maxAttemptsOverride: c.maxAttemptsOverride,
+        modeOverride: c.modeOverride,
+        notes: c.notes,
+      })),
+    });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to check conflicts" });
+  }
+};
+
 export const createAssignment = async (req: Request, res: Response): Promise<void> => {
   try {
     const {
@@ -497,6 +591,9 @@ export const createAssignment = async (req: Request, res: Response): Promise<voi
       maxAttemptsOverride,
       modeOverride,
       notes,
+      // "reject" (default) → 409 if any overlapping active assignment exists
+      // "replace" → deactivate the overlapping ones before inserting the new one
+      conflictPolicy,
     } = req.body;
 
     if (!testId || !podId) {
@@ -518,26 +615,50 @@ export const createAssignment = async (req: Request, res: Response): Promise<voi
       return;
     }
 
+    const from = new Date(availableFrom);
+    const until = new Date(availableUntil);
+
+    // Dedup check: any active assignment for THIS test + pod with an
+    // overlapping window is a conflict. The admin either rejects (so
+    // they can deactivate the old one themselves) or replaces (we
+    // soft-deactivate the conflicting ones atomically).
+    const conflicts = await findOverlappingAssignments(testId, [podId], from, until);
+    if (conflicts.length > 0 && conflictPolicy !== "replace") {
+      res.status(409).json({
+        message: "An active assignment for this test and pod already overlaps the requested window.",
+        conflicts: conflicts.map((c: any) => ({
+          _id: String(c._id),
+          availableFrom: c.availableFrom,
+          availableUntil: c.availableUntil,
+          maxAttemptsOverride: c.maxAttemptsOverride,
+        })),
+      });
+      return;
+    }
+    if (conflicts.length > 0 && conflictPolicy === "replace") {
+      await TestAssignment.updateMany(
+        { _id: { $in: conflicts.map((c: any) => c._id) } },
+        { $set: { isActive: false } },
+      );
+    }
+
     const assignment = await TestAssignment.create({
       testId,
       podId,
       targetUserIds: targetUserIds || [],
-      availableFrom: new Date(availableFrom),
-      availableUntil: new Date(availableUntil),
+      availableFrom: from,
+      availableUntil: until,
       maxAttemptsOverride: maxAttemptsOverride ?? null,
       modeOverride: modeOverride ?? null,
       notes: notes || "",
       createdBy: (req as any).account?._id,
     });
 
-    // Pod.assignedTests used to be mirrored on assignment creation.
-    // That field is now treated as derived — TestAssignment is the
-    // single source of truth. See getPodAssignedTests below for the
-    // computed listing. Mirroring on write was unreliable because
-    // pod deletes / assignment expiry / multiple windows for the same
-    // test never made it back into the array.
-
-    res.status(201).json({ message: "Assignment created", assignment });
+    res.status(201).json({
+      message: "Assignment created",
+      assignment,
+      replacedAssignmentIds: conflicts.map((c: any) => String(c._id)),
+    });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to create assignment" });
   }
@@ -966,9 +1087,304 @@ export const bulkChangeStatus = async (req: Request, res: Response): Promise<voi
   }
 };
 
+// Per-test analytics for the admin results dashboard. Aggregates all
+// attempts for this test into completion stats, score distribution,
+// section averages, and per-question difficulty. All computed in a
+// single endpoint so the dashboard renders with one round-trip.
+export const getTestAnalytics = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { testId } = req.params;
+    const test = await Test.findById(testId).lean();
+    if (!test) {
+      res.status(404).json({ message: "Test not found" });
+      return;
+    }
+    const attempts = await TestAttempt.find({ testId }).lean();
+
+    // Completion stats — count by status.
+    const completion = {
+      total: attempts.length,
+      in_progress: 0,
+      submitted: 0,
+      auto_submitted: 0,
+      abandoned: 0,
+    };
+    for (const a of attempts as any[]) {
+      const s = a.status as string;
+      if (s in completion) (completion as any)[s]++;
+    }
+    const finished = completion.submitted + completion.auto_submitted;
+    const completionRate = completion.total > 0 ? finished / completion.total : 0;
+
+    // Score stats — only from finished attempts that have a scoreSummary.
+    const finishedAttempts = (attempts as any[]).filter(
+      (a) => (a.status === "submitted" || a.status === "auto_submitted") && a.scoreSummary,
+    );
+    const percentages = finishedAttempts
+      .map((a) => a.scoreSummary?.percentage)
+      .filter((p): p is number => typeof p === "number");
+
+    const sorted = [...percentages].sort((a, b) => a - b);
+    const mean =
+      sorted.length > 0 ? sorted.reduce((s, n) => s + n, 0) / sorted.length : 0;
+    const median =
+      sorted.length === 0
+        ? 0
+        : sorted.length % 2 === 1
+        ? sorted[Math.floor(sorted.length / 2)]
+        : (sorted[sorted.length / 2 - 1]! + sorted[sorted.length / 2]!) / 2;
+    const variance =
+      sorted.length === 0
+        ? 0
+        : sorted.reduce((s, n) => s + (n - mean) ** 2, 0) / sorted.length;
+    const std = Math.sqrt(variance);
+
+    // 10-bucket histogram: 0-10, 10-20, ..., 90-100. The last bucket is
+    // [90, 100] inclusive of 100 so a perfect score doesn't fall off.
+    const distribution: { range: string; from: number; to: number; count: number }[] = [];
+    for (let i = 0; i < 10; i++) {
+      const from = i * 10;
+      const to = i === 9 ? 100 : (i + 1) * 10;
+      const count = percentages.filter((p) =>
+        i === 9 ? p >= from && p <= to : p >= from && p < to,
+      ).length;
+      distribution.push({ range: `${from}-${to}`, from, to, count });
+    }
+
+    // Pass rate at ≥ 40%. Could be made configurable later via the
+    // test's passingScore field if we add one.
+    const PASS_THRESHOLD = 40;
+    const passRate =
+      percentages.length > 0
+        ? percentages.filter((p) => p >= PASS_THRESHOLD).length / percentages.length
+        : 0;
+
+    // Section breakdown — average % across finished attempts per section.
+    const sectionMap = new Map<
+      string,
+      { title: string; awardedSum: number; maxSum: number; count: number }
+    >();
+    for (const sec of (test.sections || []) as any[]) {
+      sectionMap.set(String(sec._id), {
+        title: sec.title,
+        awardedSum: 0,
+        maxSum: 0,
+        count: 0,
+      });
+    }
+    for (const a of finishedAttempts) {
+      for (const s of (a.scoreSummary?.sectionScores || []) as any[]) {
+        const entry = sectionMap.get(String(s.sectionId));
+        if (!entry) continue;
+        entry.awardedSum += s.marksAwarded || 0;
+        entry.maxSum += s.maxMarks || 0;
+        entry.count++;
+      }
+    }
+    const sections = Array.from(sectionMap.entries()).map(([sectionId, v]) => ({
+      sectionId,
+      title: v.title,
+      avgPercentage: v.maxSum > 0 ? (v.awardedSum / v.maxSum) * 100 : 0,
+      attemptCount: v.count,
+    }));
+
+    // Per-question stats — pull all responses for this test's attempts
+    // and roll up correct/wrong/partial/skipped counts. Sort by
+    // accuracy ascending so the hardest questions surface at the top.
+    const attemptIds = attempts.map((a: any) => a._id);
+    const responses = await TestResponse.find({ attemptId: { $in: attemptIds } })
+      .select("questionId isCorrect isPartial marksAwarded answer")
+      .lean();
+    const qMap = new Map<
+      string,
+      { correct: number; partial: number; wrong: number; skipped: number; total: number }
+    >();
+    for (const r of responses as any[]) {
+      const k = String(r.questionId);
+      if (!qMap.has(k)) qMap.set(k, { correct: 0, partial: 0, wrong: 0, skipped: 0, total: 0 });
+      const entry = qMap.get(k)!;
+      entry.total++;
+      if (r.answer === null || r.answer === undefined) entry.skipped++;
+      else if (r.isCorrect) entry.correct++;
+      else if (r.isPartial) entry.partial++;
+      else entry.wrong++;
+    }
+
+    // Pull question metadata from the test's snapshot of the first
+    // attempt (any will do — they're frozen). Falls back to live
+    // Test.sections if no attempts exist yet.
+    const questionMeta = new Map<string, { content: string; type: string; sectionTitle: string }>();
+    const firstSnap = (finishedAttempts[0]?.testSnapshot ||
+      attempts[0]?.testSnapshot) as any;
+    if (firstSnap?.sections) {
+      for (const sec of firstSnap.sections) {
+        for (const q of sec.questions || []) {
+          questionMeta.set(String(q.questionId), {
+            content: stripHtml(q.content || ""),
+            type: q.type,
+            sectionTitle: sec.title || "",
+          });
+        }
+      }
+    } else {
+      for (const sec of (test.sections || []) as any[]) {
+        for (const q of sec.questions || []) {
+          questionMeta.set(String(q.questionId), {
+            content: "",
+            type: "",
+            sectionTitle: sec.title || "",
+          });
+        }
+      }
+    }
+
+    const questions = Array.from(qMap.entries())
+      .map(([questionId, stats]) => {
+        const meta = questionMeta.get(questionId);
+        const accuracyPct =
+          stats.total > 0
+            ? ((stats.correct + stats.partial * 0.5) / stats.total) * 100
+            : 0;
+        return {
+          questionId,
+          content: meta?.content || "",
+          type: meta?.type || "",
+          sectionTitle: meta?.sectionTitle || "",
+          ...stats,
+          accuracyPct,
+        };
+      })
+      .sort((a, b) => a.accuracyPct - b.accuracyPct);
+
+    // Avg/median time spent on finished attempts.
+    const durations = finishedAttempts
+      .filter((a) => a.submittedAt && a.startedAt)
+      .map((a) => (a.submittedAt!.getTime() - a.startedAt!.getTime()) / 1000);
+    const sortedDur = [...durations].sort((a, b) => a - b);
+    const avgDurationSeconds =
+      sortedDur.length > 0 ? sortedDur.reduce((s, n) => s + n, 0) / sortedDur.length : 0;
+    const medianDurationSeconds =
+      sortedDur.length === 0
+        ? 0
+        : sortedDur.length % 2 === 1
+        ? sortedDur[Math.floor(sortedDur.length / 2)]
+        : (sortedDur[sortedDur.length / 2 - 1]! + sortedDur[sortedDur.length / 2]!) / 2;
+
+    res.status(200).json({
+      testId: String(test._id),
+      testTitle: test.title,
+      totalMarks: test.totalMarks,
+      completion,
+      completionRate,
+      score: {
+        mean,
+        median,
+        std,
+        min: sorted[0] ?? 0,
+        max: sorted[sorted.length - 1] ?? 0,
+        passThreshold: PASS_THRESHOLD,
+        passRate,
+        distribution,
+        sampleSize: sorted.length,
+      },
+      sections,
+      questions,
+      time: {
+        avgDurationSeconds,
+        medianDurationSeconds,
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to fetch analytics" });
+  }
+};
+
+function stripHtml(s: string): string {
+  return s.replace(/<[^>]+>/g, "").trim();
+}
+
+// Retake stats: for a test + pod (or set of pods), how many submitted
+// attempts has each student already accumulated? Used by the admin
+// assign UI to suggest a sensible maxAttemptsOverride when re-running
+// a test for a pod whose members have already taken it.
+export const getRetakeStats = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { testId } = req.params;
+    const podIdsParam = (req.query.podIds as string) || "";
+    const podIds = podIdsParam.split(",").filter(Boolean);
+    if (!testId) {
+      res.status(400).json({ message: "testId required" });
+      return;
+    }
+    // Find members of the requested pods.
+    const pods = await (await import("../models/Pod.js")).Pod
+      .find(podIds.length ? { _id: { $in: podIds } } : {})
+      .lean();
+    const userIds = new Set<string>();
+    const podMemberMap = new Map<string, string[]>(); // podId -> userIds
+    for (const p of pods as any[]) {
+      const members = (p.invitedUsers || [])
+        .map((u: any) => String(u.userId))
+        .filter(Boolean);
+      podMemberMap.set(String(p._id), members);
+      members.forEach((id: string) => userIds.add(id));
+    }
+    if (userIds.size === 0) {
+      res.status(200).json({ pods: pods.map((p: any) => ({
+        podId: String(p._id),
+        podName: p.name,
+        totalMembers: 0,
+        membersWithSubmittedAttempts: 0,
+        maxSubmittedPerStudent: 0,
+      })) });
+      return;
+    }
+    // Count submitted attempts per user for this test.
+    const attempts = await TestAttempt.find({
+      testId,
+      userId: { $in: Array.from(userIds) },
+      status: { $in: ["submitted", "auto_submitted"] },
+    }).select("userId").lean();
+    const submittedByUser = new Map<string, number>();
+    for (const a of attempts as any[]) {
+      const k = String(a.userId);
+      submittedByUser.set(k, (submittedByUser.get(k) || 0) + 1);
+    }
+    // Aggregate per pod.
+    const podStats = pods.map((p: any) => {
+      const members = podMemberMap.get(String(p._id)) || [];
+      let withSubmitted = 0;
+      let maxCount = 0;
+      for (const uid of members) {
+        const c = submittedByUser.get(uid) || 0;
+        if (c > 0) withSubmitted++;
+        if (c > maxCount) maxCount = c;
+      }
+      return {
+        podId: String(p._id),
+        podName: p.name,
+        totalMembers: members.length,
+        membersWithSubmittedAttempts: withSubmitted,
+        maxSubmittedPerStudent: maxCount,
+      };
+    });
+    res.status(200).json({ pods: podStats });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || "Failed to fetch retake stats" });
+  }
+};
+
 export const bulkAssignTest = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { testId, podIds, availableFrom, availableUntil, modeOverride, maxAttemptsOverride } = req.body;
+    const {
+      testId,
+      podIds,
+      availableFrom,
+      availableUntil,
+      modeOverride,
+      maxAttemptsOverride,
+      conflictPolicy, // "reject" (default) | "replace"
+    } = req.body;
     const test = await Test.findById(testId);
     if (!test) {
       res.status(404).json({ message: "Test not found" });
@@ -978,12 +1394,49 @@ export const bulkAssignTest = async (req: Request, res: Response): Promise<void>
       res.status(400).json({ message: "Only published tests can be assigned" });
       return;
     }
+    if (!Array.isArray(podIds) || podIds.length === 0) {
+      res.status(400).json({ message: "podIds array required" });
+      return;
+    }
+
+    const from = new Date(availableFrom);
+    const until = new Date(availableUntil);
+
+    // Same dedup spine as the single-pod path. If conflicts exist
+    // across any of the selected pods and the admin didn't opt into
+    // "replace", reject the whole bulk (atomic — we don't half-apply).
+    const conflicts = await findOverlappingAssignments(testId, podIds, from, until);
+    if (conflicts.length > 0 && conflictPolicy !== "replace") {
+      const byPod: Record<string, any[]> = {};
+      for (const c of conflicts) {
+        const pid = typeof c.podId === "object" ? String(c.podId._id) : String(c.podId);
+        if (!byPod[pid]) byPod[pid] = [];
+        byPod[pid].push({
+          _id: String(c._id),
+          podName: typeof c.podId === "object" ? c.podId.name : undefined,
+          availableFrom: c.availableFrom,
+          availableUntil: c.availableUntil,
+        });
+      }
+      res.status(409).json({
+        message: `${conflicts.length} active assignment(s) already overlap this window across ${Object.keys(byPod).length} pod(s).`,
+        conflictsByPod: byPod,
+      });
+      return;
+    }
+    if (conflicts.length > 0 && conflictPolicy === "replace") {
+      await TestAssignment.updateMany(
+        { _id: { $in: conflicts.map((c: any) => c._id) } },
+        { $set: { isActive: false } },
+      );
+    }
+
     const docs = podIds.map((podId: string) => ({
       testId,
       podId,
       targetUserIds: [],
-      availableFrom,
-      availableUntil,
+      availableFrom: from,
+      availableUntil: until,
       modeOverride: modeOverride ?? null,
       maxAttemptsOverride: maxAttemptsOverride ?? null,
       notes: "",
@@ -996,9 +1449,12 @@ export const bulkAssignTest = async (req: Request, res: Response): Promise<void>
       action: "assignment.bulkAssign",
       entityType: "testAssignment",
       entityId: "bulk",
-      metadata: { testId, podCount: podIds.length },
+      metadata: { testId, podCount: podIds.length, replaced: conflicts.length },
     });
-    res.status(201).json({ assignments: inserted });
+    res.status(201).json({
+      assignments: inserted,
+      replacedAssignmentIds: conflicts.map((c: any) => String(c._id)),
+    });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Bulk assign failed" });
   }
