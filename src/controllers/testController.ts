@@ -176,13 +176,30 @@ export const createTest = async (req: Request, res: Response): Promise<void> => 
       resultVisibility,
       includeInLeaderboard,
       status,
+      visibility,
+      price,
+      isFree,
+      validityDays,
+      publicAttempts,
+      thumbnail,
+      summary,
+      tags,
     } = req.body;
+
+    const isPublic = visibility === "public";
 
     if (!title?.trim()) {
       res.status(400).json({ message: "Title is required" });
       return;
     }
-    if (!podId || !mongoose.Types.ObjectId.isValid(podId)) {
+    // Only super-admins (the platform owner) may list a test in the public
+    // catalog. Pod admins can only create private, pod-scoped tests.
+    if (isPublic && !(req as any).account?.isSuperAdmin) {
+      res.status(403).json({ message: "Only a super-admin can publish a public catalog test." });
+      return;
+    }
+    // podId is required for private tests; public tests have none.
+    if (!isPublic && (!podId || !mongoose.Types.ObjectId.isValid(podId))) {
       res.status(400).json({ message: "Valid podId is required" });
       return;
     }
@@ -192,7 +209,7 @@ export const createTest = async (req: Request, res: Response): Promise<void> => 
     }
 
     const test = await Test.create({
-      podId,
+      podId: isPublic ? null : podId,
       folderId: folderId || null,
       title: title.trim(),
       description,
@@ -207,6 +224,15 @@ export const createTest = async (req: Request, res: Response): Promise<void> => 
       resultVisibility: resultVisibility || "immediate",
       includeInLeaderboard: includeInLeaderboard ?? true,
       status: status || "draft",
+      // Public catalog fields (defaults keep private tests unchanged).
+      visibility: isPublic ? "public" : "private",
+      price: isPublic ? price ?? 0 : 0,
+      isFree: isPublic ? !!isFree : false,
+      validityDays: isPublic ? validityDays ?? null : null,
+      publicAttempts: isPublic ? publicAttempts ?? 1 : 1,
+      thumbnail: thumbnail ?? null,
+      summary: summary ?? null,
+      tags: Array.isArray(tags) ? tags : [],
       createdBy: (req as any).account?._id,
     });
 
@@ -283,11 +309,31 @@ export const updateTest = async (req: Request, res: Response): Promise<void> => 
     const { id } = req.params;
     const expectedVersion = req.body?._version;
 
+    // Guard the public catalog: only a super-admin may edit a test that is
+    // already public, or flip one to public. Pod admins keep editing their
+    // private tests untouched.
+    const isSuper = !!(req as any).account?.isSuperAdmin;
+    if (!isSuper) {
+      const becomingPublic = req.body?.visibility === "public";
+      if (becomingPublic) {
+        res.status(403).json({ message: "Only a super-admin can publish a public catalog test." });
+        return;
+      }
+      const existing = await Test.findById(id).select("visibility").lean();
+      if (existing?.visibility === "public") {
+        res.status(403).json({ message: "Only a super-admin can edit a public catalog test." });
+        return;
+      }
+    }
+
     const fields = [
       "title", "description", "instructions", "mode", "durationSeconds",
       "sections", "proctoringConfig", "maxAttemptsPerStudent",
       "shuffleQuestions", "shuffleOptions", "resultVisibility",
       "includeInLeaderboard", "status", "folderId",
+      // Public catalog fields (super-admin only, guarded above).
+      "visibility", "price", "isFree", "validityDays", "publicAttempts",
+      "thumbnail", "summary", "tags",
     ];
     const $set: any = { updatedBy: (req as any).account?._id };
     for (const f of fields) {

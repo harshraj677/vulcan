@@ -3,6 +3,7 @@ import {
   TEST_MODES,
   TEST_STATUSES,
   TEST_RESULT_VISIBILITY,
+  TEST_VISIBILITY,
   VIOLATION_KINDS,
 } from "../constants/testEnums.js";
 
@@ -82,25 +83,49 @@ export const sectionSchema = z
     },
   );
 
-export const createTestSchema = z.object({
-  podId: objectId,
-  folderId: objectId.nullable().optional(),
-  title: z.string().trim().min(3).max(200),
-  description: z.string().max(2000).default(""),
-  instructions: z.array(z.string().max(500)).default([]),
-  status: z.enum(TEST_STATUSES).default("draft"),
-  mode: z.enum(TEST_MODES).default("VULCANS"),
-  durationSeconds: z.number().int().min(60).max(60 * 60 * 12), // ≤ 12h
-  sections: z.array(sectionSchema).min(1),
-  proctoringConfig: proctoringSchema.optional(),
-  maxAttemptsPerStudent: z.number().int().min(0).max(100).default(1),
-  shuffleQuestions: z.boolean().default(false),
-  shuffleOptions: z.boolean().default(false),
-  resultVisibility: z.enum(TEST_RESULT_VISIBILITY).default("immediate"),
-  includeInLeaderboard: z.boolean().default(true),
-});
+// Base object (no refinements) so updateTestSchema can call .partial() on
+// it — ZodEffects (the result of .refine) has no .partial().
+const testBaseSchema = z
+  .object({
+    // Optional: required only for private tests (enforced in the refine
+    // below). Public catalog tests have no pod.
+    podId: objectId.nullable().optional(),
+    folderId: objectId.nullable().optional(),
+    title: z.string().trim().min(3).max(200),
+    description: z.string().max(2000).default(""),
+    instructions: z.array(z.string().max(500)).default([]),
+    status: z.enum(TEST_STATUSES).default("draft"),
+    mode: z.enum(TEST_MODES).default("VULCANS"),
+    durationSeconds: z.number().int().min(60).max(60 * 60 * 12), // ≤ 12h
+    sections: z.array(sectionSchema).min(1),
+    proctoringConfig: proctoringSchema.optional(),
+    maxAttemptsPerStudent: z.number().int().min(0).max(100).default(1),
+    shuffleQuestions: z.boolean().default(false),
+    shuffleOptions: z.boolean().default(false),
+    resultVisibility: z.enum(TEST_RESULT_VISIBILITY).default("immediate"),
+    includeInLeaderboard: z.boolean().default(true),
+    // ── Public catalog (only meaningful when visibility === "public") ──
+    visibility: z.enum(TEST_VISIBILITY).default("private"),
+    price: z.number().min(0).max(1_000_000).default(0),
+    isFree: z.boolean().default(false),
+    validityDays: z.number().int().min(1).max(3650).nullable().default(null),
+    publicAttempts: z.number().int().min(0).max(100).default(1),
+    thumbnail: z.string().url().max(2000).nullable().optional(),
+    summary: z.string().max(500).nullable().optional(),
+    tags: z.array(z.string().max(40)).max(20).default([]),
+  });
 
-export const updateTestSchema = createTestSchema.partial().extend({
+export const createTestSchema = testBaseSchema
+  .refine((d) => d.visibility === "public" || !!d.podId, {
+    message: "podId is required for private tests",
+    path: ["podId"],
+  })
+  .refine((d) => d.visibility !== "public" || d.isFree || d.price > 0, {
+    message: "A paid public test needs a price greater than 0",
+    path: ["price"],
+  });
+
+export const updateTestSchema = testBaseSchema.partial().extend({
   // status transitions are validated server-side; here we just allow
   // the field to appear in a partial update.
   status: z.enum(TEST_STATUSES).optional(),
