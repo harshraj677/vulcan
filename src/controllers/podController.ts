@@ -2469,7 +2469,7 @@ export const updatePod = async (req: Request, res: Response): Promise<void> => {
     }
 
     if (email !== undefined) pod.associatedEmail = email || null;
-    if (instituteName !== undefined) pod.instituteName = instituteName || null;
+    if (instituteName !== undefined) pod.institutionName = instituteName || null;
     if (organizationName !== undefined) pod.organizationName = organizationName || null;
     if (educationStatus !== undefined) pod.educationStatus = educationStatus || null;
     if (Array.isArray(tags)) pod.tags = tags;
@@ -2570,7 +2570,7 @@ export const clonePod = async (req: Request, res: Response): Promise<void> => {
       createdBy: requester._id,
       educationStatus: source.educationStatus || null,
       organizationName: source.organizationName || null,
-      instituteName: source.instituteName || null,
+      institutionName: source.institutionName || null,
       associatedEmail: source.associatedEmail || null,
       parentPodId: source.parentPodId || null,
       nestingLevel: source.nestingLevel || 0,

@@ -73,7 +73,7 @@ router.get(
 router.patch(
   "/:adminId/permissions",
   requirePermission("Team", "edit") as RequestHandler,
-  updateAdminPermissions as RequestHandler
+  updateAdminPermissions as unknown as RequestHandler
 );
 router.delete(
   "/:adminId",
