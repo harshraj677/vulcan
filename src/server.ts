@@ -27,6 +27,7 @@ import folderRoutes from "./routes/folderRoutes.js";
 import trashRoutes from "./routes/trashRoutes.js";
 import testRoutes from "./routes/testRoutes.js";
 import testAttemptRoutes from "./routes/testAttemptRoutes.js";
+import catalogRoutes from "./routes/catalogRoutes.js";
 import { initializeSuperAdmin } from "./utils/initializeSuperAdmin.js";
 import { startAIWorker } from "./workers/ai-generation.worker.js";
 import { runAutoPurge } from "./services/softDelete.service.js";
@@ -130,6 +131,9 @@ app.use("/api/tests", testRoutes);
 // Student-facing test-taking routes (assigned, start, save, submit, results).
 // Mounted under a distinct prefix so the admin/student paths don't collide.
 app.use("/api/test-attempts", testAttemptRoutes);
+// Public storefront for purchasable quizzes. UNAUTHENTICATED — only
+// published public tests, store-safe fields only.
+app.use("/api/catalog", catalogRoutes);
 
 // ✅ Health and Root routes
 app.get("/", (_req: Request, res: Response) => {
