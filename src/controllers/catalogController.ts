@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import { Test } from "../models/Test.js";
+import { grantPublicTest } from "../services/testEntitlement.service.js";
 
 // Public storefront for purchasable quizzes. UNAUTHENTICATED — anyone on
 // the website can browse. Only published + public tests are visible, and
@@ -99,6 +100,48 @@ export const getPublicCatalogTest = async (
     res.status(200).json({ test: { ...rest, sections: sectionSummary } });
   } catch (error) {
     console.error("❌ getPublicCatalogTest:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * POST /api/catalog/:id/claim — grab a FREE public test without checkout.
+ * Authenticated. Paid tests must go through the cart/order flow instead.
+ */
+export const claimFreeTest = async (
+  req: Request<{ id: string }>,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = (req as any).user?.id;
+    if (!userId) {
+      res.status(401).json({ message: "Unauthorised." });
+      return;
+    }
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(404).json({ message: "Test not found." });
+      return;
+    }
+
+    const test = await Test.findOne({ _id: id, ...PUBLIC_FILTER }).lean();
+    if (!test) {
+      res.status(404).json({ message: "Test not found." });
+      return;
+    }
+    if (!test.isFree) {
+      res.status(400).json({ message: "This test is not free — please purchase it." });
+      return;
+    }
+
+    const result = await grantPublicTest(String(test._id), userId);
+    res.status(200).json({
+      success: true,
+      alreadyOwned: !result.granted,
+      message: result.granted ? "Test added to your library." : "You already have this test.",
+    });
+  } catch (error) {
+    console.error("❌ claimFreeTest:", error);
     res.status(500).json({ message: "Internal server error." });
   }
 };

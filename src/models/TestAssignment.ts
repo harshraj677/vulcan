@@ -27,7 +27,13 @@ export interface ITestAssignment extends Document {
   // window opened — please retake by Friday").
   notes?: string;
   isActive: boolean;
-  createdBy: Types.ObjectId;
+  // How this entitlement came to be. "admin" = a teacher assigned it to a
+  // pod (createdBy is the admin). "purchase" = the buyer bought a public
+  // test; it has no pod and no admin author. Lets the student app split
+  // "My Library" (purchased) from pod-assigned tests.
+  source: "admin" | "purchase";
+  // The admin who created the assignment. Absent for purchase entitlements.
+  createdBy?: Types.ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,7 +50,21 @@ const testAssignmentSchema = new Schema<ITestAssignment>(
     modeOverride: { type: String, enum: TEST_MODES, default: null },
     notes: { type: String, default: "" },
     isActive: { type: Boolean, default: true, index: true },
-    createdBy: { type: Schema.Types.ObjectId, ref: "Admin", required: true },
+    source: {
+      type: String,
+      enum: ["admin", "purchase"],
+      default: "admin",
+      index: true,
+    },
+    createdBy: {
+      type: Schema.Types.ObjectId,
+      ref: "Admin",
+      // Required for admin assignments; purchase entitlements have no admin.
+      required: function (this: ITestAssignment) {
+        return this.source !== "purchase";
+      },
+      default: null,
+    },
   },
   { timestamps: true }
 );
