@@ -416,7 +416,9 @@ export const createAdminUser = async (
           isPermanent: true,
         },
       ];
-    } else {
+    } else if (role) {
+      // Optional named-role preset. Pure-toggle admins pass no role and
+      // get their permissions entirely from customPermissions below.
       const roleData = await Role.findById(role);
       if (!roleData) {
         res.status(400).json({ message: "The selected role does not exist." });
@@ -425,7 +427,12 @@ export const createAdminUser = async (
       rolePermissions = roleData.defaultPermissions;
     }
 
-    // ✅ Validate custom permissions (optional)
+    // ✅ Validate custom permissions (optional).
+    // A creator may only grant permissions they themselves hold. Their
+    // effective set = rolePermissions + customPermissions; the wildcard
+    // feature "all" (super admins, or anyone granted it) covers
+    // everything. Previously this checked a non-existent `accessLevel`
+    // field, so even super admins were wrongly rejected.
     let validatedCustomPermissions: IAdmin["customPermissions"] = [];
 
     if (
@@ -433,19 +440,21 @@ export const createAdminUser = async (
       Array.isArray(customPermissions) &&
       customPermissions.length > 0
     ) {
-      const isValid = customPermissions.every((p) => {
-        const creatorPermission = creator.rolePermissions?.find(
-          (cp) => cp.feature === p.feature
-        );
-        const hasFullAccess = creator.rolePermissions?.some(
-          (cp) => cp.feature === "all" && (cp as any).accessLevel === "full"
-        );
-        if (hasFullAccess) return true;
-        if (!creatorPermission) return false;
-        return p.actions.every((action) =>
-          creatorPermission.actions.includes(action)
-        );
-      });
+      const creatorEffective = [
+        ...(creator.rolePermissions || []),
+        ...(creator.customPermissions || []),
+      ];
+      const creatorHasAll = creator.isSuperAdmin
+        ? true
+        : creatorEffective.some((cp) => cp.feature === "all");
+
+      const isValid =
+        creatorHasAll ||
+        customPermissions.every((p) => {
+          const owned = creatorEffective.find((cp) => cp.feature === p.feature);
+          if (!owned) return false;
+          return p.actions.every((action) => owned.actions.includes(action));
+        });
 
       if (!isValid) {
         res.status(403).json({
@@ -523,6 +532,102 @@ export const createAdminUser = async (
     });
   } catch (error) {
     console.error("❌ Error creating admin:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+// Edit an existing admin's permission toggles + management flags. The
+// companion to createAdminUser — same "can't grant above your own"
+// rule. Used by the Admins page "Edit permissions" dialog. Does NOT
+// touch name/email/password; permissions only.
+export const updateAdminPermissions = async (
+  req: Request<{ adminId: string }, {}, CreateAdminUserBody>,
+  res: Response
+): Promise<void> => {
+  try {
+    const { adminId } = req.params;
+    const {
+      customPermissions,
+      canCreateUser,
+      canUpdateUser,
+      canDeleteUser,
+      canCreateRoles,
+    } = req.body;
+
+    const creator = req.account as IAdmin | undefined;
+    if (!creator) {
+      res.status(401).json({ message: "Unauthorized." });
+      return;
+    }
+
+    const target = await Admin.findById(adminId);
+    if (!target) {
+      res.status(404).json({ message: "Admin not found." });
+      return;
+    }
+
+    // Don't let a non-super edit a super admin, and don't let anyone
+    // strip the last super admin's powers here.
+    if (target.isSuperAdmin && !creator.isSuperAdmin) {
+      res
+        .status(403)
+        .json({ message: "You cannot edit a super admin's permissions." });
+      return;
+    }
+
+    // Validate requested permissions against the creator's own.
+    if (Array.isArray(customPermissions) && customPermissions.length > 0) {
+      const creatorEffective = [
+        ...(creator.rolePermissions || []),
+        ...(creator.customPermissions || []),
+      ];
+      const creatorHasAll = creator.isSuperAdmin
+        ? true
+        : creatorEffective.some((cp) => cp.feature === "all");
+
+      const isValid =
+        creatorHasAll ||
+        customPermissions.every((p) => {
+          const owned = creatorEffective.find((cp) => cp.feature === p.feature);
+          return owned && p.actions.every((a) => owned.actions.includes(a));
+        });
+
+      if (!isValid) {
+        res.status(403).json({
+          message: "Cannot assign permissions higher than your own.",
+        });
+        return;
+      }
+    }
+
+    // Apply. Empty array clears all custom permissions ("delete all the
+    // permissions they have").
+    if (customPermissions !== undefined) {
+      target.customPermissions = customPermissions;
+    }
+    if (canCreateUser !== undefined) target.canCreateUser = canCreateUser;
+    if (canUpdateUser !== undefined) target.canUpdateUser = canUpdateUser;
+    if (canDeleteUser !== undefined) target.canDeleteUser = canDeleteUser;
+    if (canCreateRoles !== undefined) target.canCreateRoles = canCreateRoles;
+
+    await target.save();
+
+    res.status(200).json({
+      message: "Permissions updated.",
+      admin: {
+        id: target._id,
+        name: target.name,
+        email: target.email,
+        isSuperAdmin: target.isSuperAdmin,
+        customPermissions: target.customPermissions,
+        canCreateUser: target.canCreateUser,
+        canUpdateUser: target.canUpdateUser,
+        canDeleteUser: target.canDeleteUser,
+        canCreateRoles: target.canCreateRoles,
+      },
+    });
+  } catch (error) {
+    console.error("❌ Error updating admin permissions:", error);
     res.status(500).json({ message: "Internal server error." });
   }
 };

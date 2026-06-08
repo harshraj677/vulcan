@@ -65,12 +65,14 @@ const adminSchema = new mongoose.Schema<IAdmin>(
     googleId: { type: String, default: null },
     profilePhoto: { type: String, default: null },
 
+    // Optional. Admins are now driven by per-account permission toggles
+    // (customPermissions) rather than a mandatory named Role. A Role can
+    // still be attached as a preset source, but it isn't required —
+    // pure-toggle admins have no Role doc.
     role: {
       type: Schema.Types.ObjectId,
       ref: "Role",
-      required: function () {
-        return !this.isSuperAdmin;
-      },
+      default: null,
     },
 
     isSuperAdmin: { type: Boolean, default: false },

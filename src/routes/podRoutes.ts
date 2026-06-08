@@ -12,18 +12,21 @@ import {
   processPodExcelPreview,
   bulkAddPodUsers,
   getPodInviteStatus,
-  //   resendPodInvites,
-  //   getInviteStatusByPod,
+  resendPodInvites,
   removePodUser,
   addSingleUserToPod,
-  //   transferPodAdmin,
+  transferPodAdmin,
   softDeletePod,
   restorePod,
-  //   updatePodTags,
-  //   searchPodUsers,
-  //   exportPodUsersToExcel,
-  //   togglePodArchiveStatus,
-  //   clonePod,
+  updatePod,
+  exportPodUsersToExcel,
+  togglePodArchiveStatus,
+  clonePod,
+  getPodAdmins,
+  addPodAdmin,
+  updatePodAdminRole,
+  removePodAdmin,
+  getPodActivity,
   getPodAnalytics,
   permanentlyDeletePod,
   permanentlyDeleteUser,
@@ -62,6 +65,13 @@ router.get(
   "/:podId",
   requirePermission("Groups", "view") as RequestHandler,
   getPodById as RequestHandler
+);
+
+// ✅ Edit Pod (name, type, contact, tags)
+router.put(
+  "/:podId",
+  requirePermission("Groups", "edit") as RequestHandler,
+  updatePod as RequestHandler
 );
 
 // ✅ Nested Pod Hierarchy
@@ -139,24 +149,19 @@ router.get(
   getPodInviteStatus as RequestHandler
 );
 
-// router.get(
-//   "/:podId/invite-summary",
-//   requirePermission("Groups", "view") as RequestHandler,
-//   getInviteStatusByPod as RequestHandler
-// );
+// ✅ Resend pending invites
+router.post(
+  "/:podId/resend-invites",
+  requirePermission("Groups", "edit") as RequestHandler,
+  resendPodInvites as RequestHandler
+);
 
-// router.post(
-//   "/:podId/resend-invites",
-//   requirePermission("Groups", "edit") as RequestHandler,
-//   resendPodInvites as RequestHandler
-// );
-
-// // ✅ Transfer Admin
-// router.put(
-//   "/:podId/transfer-admin",
-//   requirePermission("Groups", "edit") as RequestHandler,
-//   transferPodAdmin as RequestHandler
-// );
+// ✅ Transfer Admin
+router.put(
+  "/:podId/transfer-admin",
+  requirePermission("Groups", "edit") as RequestHandler,
+  transferPodAdmin as RequestHandler
+);
 
 // ✅ Soft Delete / Restore / Permanent Delete
 router.delete(
@@ -175,47 +180,62 @@ router.delete(
   permanentlyDeletePod as RequestHandler
 );
 
-// // ✅ Update Tags
-// router.put(
-//   "/:podId/tags",
-//   requirePermission("Groups", "edit") as RequestHandler,
-//   updatePodTags as RequestHandler
-// );
+// ✅ Export Users (.xlsx download)
+router.get(
+  "/:podId/export-users",
+  requirePermission("Groups", "view") as RequestHandler,
+  exportPodUsersToExcel as RequestHandler
+);
 
-// // ✅ Search/Filter Users
-// router.get(
-//   "/:podId/users/search",
-//   requirePermission("Groups", "view") as RequestHandler,
-//   searchPodUsers as RequestHandler
-// );
+// ✅ Activity feed
+router.get(
+  "/:podId/activity",
+  requirePermission("Groups", "view") as RequestHandler,
+  getPodActivity as RequestHandler
+);
 
-// // ✅ Export Users
-// router.get(
-//   "/:podId/export-users",
-//   requirePermission("Groups", "view") as RequestHandler,
-//   exportPodUsersToExcel as RequestHandler
-// );
-
-// // ✅ Analytics
+// ✅ Analytics
 router.get(
   "/:podId/analytics",
   requirePermission("Groups", "view") as RequestHandler,
   getPodAnalytics as RequestHandler
 );
 
-// // ✅ Archive / Unarchive
-// router.patch(
-//   "/:podId/archive",
-//   requirePermission("Groups", "edit") as RequestHandler,
-//   togglePodArchiveStatus as RequestHandler
-// );
+// ✅ Archive / Unarchive
+router.patch(
+  "/:podId/archive",
+  requirePermission("Groups", "edit") as RequestHandler,
+  togglePodArchiveStatus as RequestHandler
+);
 
-// // ✅ Clone Pod
-// router.post(
-//   "/:podId/clone",
-//   requirePermission("Groups", "create") as RequestHandler,
-//   clonePod as RequestHandler
-// );
+// ✅ Clone Pod
+router.post(
+  "/:podId/clone",
+  requirePermission("Groups", "create") as RequestHandler,
+  clonePod as RequestHandler
+);
+
+// ✅ Pod Team (admins assigned to a pod)
+router.get(
+  "/:podId/admins",
+  requirePermission("Groups", "view") as RequestHandler,
+  getPodAdmins as RequestHandler
+);
+router.post(
+  "/:podId/admins",
+  requirePermission("Groups", "edit") as RequestHandler,
+  addPodAdmin as RequestHandler
+);
+router.patch(
+  "/:podId/admins/:adminId",
+  requirePermission("Groups", "edit") as RequestHandler,
+  updatePodAdminRole as RequestHandler
+);
+router.delete(
+  "/:podId/admins/:adminId",
+  requirePermission("Groups", "edit") as RequestHandler,
+  removePodAdmin as RequestHandler
+);
 
 // ✅ License Management (Super Admin only)
 router.put(

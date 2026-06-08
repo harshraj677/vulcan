@@ -11,6 +11,17 @@ export interface IInvitedUser {
   userId?: Types.ObjectId | null;
 }
 
+// A staff member assigned to manage THIS pod. Distinct from `managedBy`
+// (the single primary owner, kept for backward compat) — a pod can now
+// have a whole team. Role is the pod-scoped capability level.
+export type PodAdminRole = "owner" | "manager" | "viewer";
+export interface IPodAdmin {
+  adminId: Types.ObjectId;
+  role: PodAdminRole;
+  addedBy?: Types.ObjectId | null;
+  addedAt?: Date;
+}
+
 export interface IActivityLog {
   action: string;
   message?: string;
@@ -26,6 +37,7 @@ export interface IPod extends Document {
   organizationName?: string | null;
   associatedEmail?: string | null;
   managedBy?: Types.ObjectId | null;
+  podAdmins?: IPodAdmin[];
   invitedUsers: IInvitedUser[];
   activityLogs: IActivityLog[];
   lockProfile?: boolean;
@@ -68,6 +80,18 @@ const podSchema = new Schema<IPod>(
     },
     associatedEmail: { type: String, default: null },
     managedBy: { type: Schema.Types.ObjectId, ref: "Admin", default: null },
+    podAdmins: [
+      {
+        adminId: { type: Schema.Types.ObjectId, ref: "Admin", required: true },
+        role: {
+          type: String,
+          enum: ["owner", "manager", "viewer"],
+          default: "manager",
+        },
+        addedBy: { type: Schema.Types.ObjectId, ref: "Admin", default: null },
+        addedAt: { type: Date, default: Date.now },
+      },
+    ],
     invitedUsers: [
       {
         email: { type: String, required: true },

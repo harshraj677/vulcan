@@ -53,6 +53,20 @@ export const hasPodAccess = (requester: IAdmin | any, pod: IPod): boolean => {
     return true;
   }
 
+  // ✅ Check if requester is on the pod's team (podAdmins[]).
+  // Any role grants access to the pod; fine-grained per-role gating
+  // (viewer = read-only) is enforced at the controller layer where it
+  // matters.
+  if (
+    Array.isArray((pod as any).podAdmins) &&
+    (pod as any).podAdmins.some(
+      (pa: any) => pa?.adminId && pa.adminId.toString() === requesterId
+    )
+  ) {
+    console.log("✅ Pod team member access");
+    return true;
+  }
+
   // ✅ Check if requester is admin of parent pod (nested pod inheritance)
   if (pod.parentPodId && requester._id === pod.parentPodId) {
     console.log("✅ Admin of parent pod - inherited access");

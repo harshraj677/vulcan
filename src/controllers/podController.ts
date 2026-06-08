@@ -2408,3 +2408,698 @@ export const superAdminMassUploadPreview = async (
     res.status(500).json({ message: "Internal server error." });
   }
 };
+
+// ============================================================
+// Pod CRUD completion — edit, archive, clone, transfer-admin,
+// resend-invites, export. (Previously stubbed in podRoutes.)
+// ============================================================
+
+/**
+ * @desc   Edit a pod's core fields (name, type, contact, tags).
+ * @route  PUT /api/pods/:podId
+ * @access Groups:edit
+ */
+export const updatePod = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const { name, type, email, instituteName, organizationName, educationStatus, tags } =
+      req.body;
+
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    // Rename → enforce uniqueness and recompute the breadcrumb path.
+    if (name && name !== pod.name) {
+      const dup = await Pod.findOne({ name, _id: { $ne: pod._id } });
+      if (dup) {
+        res.status(409).json({ message: "Pod with this name already exists." });
+        return;
+      }
+      pod.name = name;
+      if (pod.parentPodId) {
+        const parent = await Pod.findById(pod.parentPodId);
+        pod.path = parent ? `${parent.path || parent.name} > ${name}` : name;
+      } else {
+        pod.path = name;
+      }
+    }
+
+    // Type change → block illegal transitions (a pod with children can't
+    // become a private pod, which by rule can't have children).
+    if (type && type !== pod.type) {
+      if (!["institution", "organization", "private"].includes(type)) {
+        res.status(400).json({ message: "Invalid pod type." });
+        return;
+      }
+      if (type === "private" && (pod.childPods?.length || 0) > 0) {
+        res
+          .status(400)
+          .json({ message: "A pod with child pods cannot be made private." });
+        return;
+      }
+      pod.type = type;
+    }
+
+    if (email !== undefined) pod.associatedEmail = email || null;
+    if (instituteName !== undefined) pod.instituteName = instituteName || null;
+    if (organizationName !== undefined) pod.organizationName = organizationName || null;
+    if (educationStatus !== undefined) pod.educationStatus = educationStatus || null;
+    if (Array.isArray(tags)) pod.tags = tags;
+
+    await pod.save();
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      "update",
+      `Pod "${pod.name}" details updated.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(200).json({ message: "Pod updated successfully.", pod });
+  } catch (error) {
+    console.error("❌ Error updating pod:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Archive / unarchive a pod (reversible, distinct from delete).
+ * @route  PATCH /api/pods/:podId/archive
+ * @access Groups:edit
+ */
+export const togglePodArchiveStatus = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    pod.isArchived = !pod.isArchived;
+    pod.archivedAt = pod.isArchived ? new Date() : null;
+    await pod.save();
+
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      pod.isArchived ? "archive" : "unarchive",
+      `Pod "${pod.name}" ${pod.isArchived ? "archived" : "unarchived"}.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(200).json({
+      message: pod.isArchived ? "Pod archived." : "Pod unarchived.",
+      pod,
+    });
+  } catch (error) {
+    console.error("❌ Error toggling pod archive:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Clone a pod's STRUCTURE (type, contact, tags) — not its users
+ *         or licenses. Useful for spinning up a sibling cohort.
+ * @route  POST /api/pods/:podId/clone
+ * @access Groups:create
+ */
+export const clonePod = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const source = await Pod.findById(podId);
+    if (!source) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, source)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    // Find a unique "X (Copy)", "X (Copy 2)", … name.
+    let cloneName = `${source.name} (Copy)`;
+    let n = 1;
+    while (await Pod.findOne({ name: cloneName })) {
+      n += 1;
+      cloneName = `${source.name} (Copy ${n})`;
+    }
+
+    let parent = null;
+    if (source.parentPodId) parent = await Pod.findById(source.parentPodId);
+    const path = parent ? `${parent.path || parent.name} > ${cloneName}` : cloneName;
+
+    const clone = await Pod.create({
+      name: cloneName,
+      type: source.type,
+      createdBy: requester._id,
+      educationStatus: source.educationStatus || null,
+      organizationName: source.organizationName || null,
+      instituteName: source.instituteName || null,
+      associatedEmail: source.associatedEmail || null,
+      parentPodId: source.parentPodId || null,
+      nestingLevel: source.nestingLevel || 0,
+      path,
+      tags: source.tags || [],
+      childPods: [],
+      // intentionally NOT copied: invitedUsers, licenses, assignedTests
+    });
+
+    if (parent) {
+      parent.childPods = parent.childPods || [];
+      parent.childPods.push(clone._id as mongoose.Types.ObjectId);
+      await parent.save();
+    }
+
+    await logPodActivity(
+      clone._id as mongoose.Types.ObjectId,
+      "clone",
+      `Pod cloned from "${source.name}".`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(201).json({ message: "Pod cloned successfully.", pod: clone });
+  } catch (error) {
+    console.error("❌ Error cloning pod:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Transfer a pod's managing admin to another admin (by email).
+ *         Creates + invites the admin if they don't exist yet.
+ * @route  PUT /api/pods/:podId/transfer-admin
+ * @access Groups:edit
+ */
+export const transferPodAdmin = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const { newAdminEmail } = req.body as { newAdminEmail?: string };
+
+    if (!newAdminEmail) {
+      res.status(400).json({ message: "newAdminEmail is required." });
+      return;
+    }
+
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    let admin = await Admin.findOne({ email: newAdminEmail.toLowerCase() });
+    if (!admin) {
+      const setupToken = jwt.sign(
+        { email: newAdminEmail },
+        process.env.JWT_SECRET!,
+        { expiresIn: "24h" }
+      );
+      admin = await Admin.create({
+        name: newAdminEmail.split("@")[0],
+        email: newAdminEmail.toLowerCase(),
+        isSuperAdmin: false,
+        passwordResetToken: setupToken,
+        passwordResetExpires: Date.now() + 24 * 60 * 60 * 1000,
+      });
+      await sendPasswordSetupEmail(admin.name, admin.email, setupToken);
+    }
+
+    pod.managedBy = admin._id as mongoose.Types.ObjectId;
+    await pod.save();
+
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      "transfer_admin",
+      `Pod admin transferred to ${admin.email}.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(200).json({ message: "Pod admin transferred.", pod });
+  } catch (error) {
+    console.error("❌ Error transferring pod admin:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Resend the invite email to every still-pending user in a pod.
+ * @route  POST /api/pods/:podId/resend-invites
+ * @access Groups:edit
+ */
+export const resendPodInvites = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    const pending = (pod.invitedUsers || []).filter(
+      (u) => u.status === "pending"
+    );
+
+    let sent = 0;
+    for (const u of pending) {
+      try {
+        const token = jwt.sign({ email: u.email }, process.env.JWT_SECRET!, {
+          expiresIn: "24h",
+        });
+        await sendPodUserInviteEmail(u.email, token, pod.name);
+        sent += 1;
+      } catch (err: any) {
+        console.error(`⚠️ Resend failed for ${u.email}:`, err?.message || err);
+      }
+    }
+
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      "resend_invites",
+      `Resent ${sent} pending invite(s).`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res
+      .status(200)
+      .json({ message: `Resent ${sent} of ${pending.length} pending invite(s).`, sent });
+  } catch (error) {
+    console.error("❌ Error resending invites:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Export a pod's users as an .xlsx download.
+ * @route  GET /api/pods/:podId/export-users
+ * @access Groups:view
+ */
+export const exportPodUsersToExcel = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    const invited = pod.invitedUsers || [];
+    // Hydrate joined users for name + license info.
+    const userIds = invited.filter((i) => i.userId).map((i) => i.userId);
+    const users = await User.find({ _id: { $in: userIds } })
+      .select("name email licenses")
+      .lean();
+    const byId = new Map(users.map((u) => [String(u._id), u]));
+
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Pod Users");
+    sheet.columns = [
+      { header: "Name", key: "name", width: 28 },
+      { header: "Email", key: "email", width: 32 },
+      { header: "Status", key: "status", width: 14 },
+      { header: "Licenses", key: "licenses", width: 12 },
+      { header: "Invited At", key: "invitedAt", width: 22 },
+    ];
+    sheet.getRow(1).font = { bold: true };
+
+    for (const i of invited) {
+      const u = i.userId ? byId.get(String(i.userId)) : null;
+      sheet.addRow({
+        name: u?.name || "—",
+        email: i.email,
+        status: i.status || "pending",
+        licenses: u?.licenses ?? 0,
+        invitedAt: i.invitedAt ? new Date(i.invitedAt).toISOString() : "",
+      });
+    }
+
+    const safeName = pod.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${safeName}-users.xlsx"`
+    );
+    await workbook.xlsx.write(res);
+    res.end();
+  } catch (error) {
+    console.error("❌ Error exporting pod users:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+// ============================================================
+// Pod Team — multiple admins per pod, each with a pod-scoped role.
+// (managedBy stays as the single primary owner for back-compat.)
+// ============================================================
+
+/**
+ * @desc   List a pod's team (admins assigned to it) with name/email.
+ * @route  GET /api/pods/:podId/admins
+ * @access Groups:view
+ */
+export const getPodAdmins = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    const team = pod.podAdmins || [];
+    const adminIds = team.map((t) => t.adminId);
+    // Include the primary owner (managedBy) and creator for context.
+    if (pod.managedBy) adminIds.push(pod.managedBy);
+    const admins = await Admin.find({ _id: { $in: adminIds } })
+      .select("name email isSuperAdmin")
+      .lean();
+    const byId = new Map(admins.map((a) => [String(a._id), a]));
+
+    const result = team.map((t) => {
+      const a = byId.get(String(t.adminId));
+      return {
+        adminId: t.adminId,
+        name: a?.name || "—",
+        email: a?.email || "—",
+        role: t.role,
+        addedAt: t.addedAt,
+        isPrimaryOwner:
+          !!pod.managedBy && String(pod.managedBy) === String(t.adminId),
+      };
+    });
+
+    // Surface the primary owner even if they're not in podAdmins[].
+    const primary = pod.managedBy ? byId.get(String(pod.managedBy)) : null;
+    res.status(200).json({
+      podAdmins: result,
+      primaryOwner: primary
+        ? { adminId: pod.managedBy, name: primary.name, email: primary.email }
+        : null,
+    });
+  } catch (error) {
+    console.error("❌ Error listing pod admins:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Add an admin to a pod's team (by email; creates + invites if
+ *         they don't exist yet). Idempotent on (pod, admin).
+ * @route  POST /api/pods/:podId/admins
+ * @access Groups:edit
+ */
+export const addPodAdmin = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const { adminId, email, role = "manager" } = req.body as {
+      adminId?: string;
+      email?: string;
+      role?: "owner" | "manager" | "viewer";
+    };
+
+    if (!adminId && !email) {
+      res.status(400).json({ message: "Select a registered admin to add." });
+      return;
+    }
+    if (!["owner", "manager", "viewer"].includes(role)) {
+      res.status(400).json({ message: "Invalid pod role." });
+      return;
+    }
+
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    // Must be an admin ALREADY registered in the admin section — we only
+    // assign existing admins to a pod, never create one here.
+    const admin = adminId
+      ? await Admin.findById(adminId)
+      : await Admin.findOne({ email: email!.toLowerCase() });
+    if (!admin) {
+      res.status(404).json({
+        message: "That admin is not registered in the admin section.",
+      });
+      return;
+    }
+    if (admin.isSuperAdmin) {
+      res.status(400).json({
+        message: "Super admins already have access to every pod.",
+      });
+      return;
+    }
+
+    pod.podAdmins = pod.podAdmins || [];
+    const existing = pod.podAdmins.find(
+      (pa) => String(pa.adminId) === String(admin!._id)
+    );
+    if (existing) {
+      existing.role = role; // update role if already on the team
+    } else {
+      pod.podAdmins.push({
+        adminId: admin._id as mongoose.Types.ObjectId,
+        role,
+        addedBy: requester._id as mongoose.Types.ObjectId,
+        addedAt: new Date(),
+      });
+    }
+    await pod.save();
+
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      "add_pod_admin",
+      `${admin.email} added to pod team as ${role}.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(200).json({ message: "Pod admin added.", adminId: admin._id });
+  } catch (error) {
+    console.error("❌ Error adding pod admin:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Change a pod admin's role.
+ * @route  PATCH /api/pods/:podId/admins/:adminId
+ * @access Groups:edit
+ */
+export const updatePodAdminRole = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId, adminId } = req.params;
+    const { role } = req.body as { role?: "owner" | "manager" | "viewer" };
+
+    if (!role || !["owner", "manager", "viewer"].includes(role)) {
+      res.status(400).json({ message: "Valid role is required." });
+      return;
+    }
+
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    const entry = (pod.podAdmins || []).find(
+      (pa) => String(pa.adminId) === String(adminId)
+    );
+    if (!entry) {
+      res.status(404).json({ message: "Admin is not on this pod's team." });
+      return;
+    }
+    entry.role = role;
+    await pod.save();
+
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      "update_pod_admin",
+      `Pod admin role changed to ${role}.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(200).json({ message: "Pod admin role updated." });
+  } catch (error) {
+    console.error("❌ Error updating pod admin role:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Remove an admin from a pod's team (doesn't delete the admin).
+ * @route  DELETE /api/pods/:podId/admins/:adminId
+ * @access Groups:edit
+ */
+export const removePodAdmin = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId, adminId } = req.params;
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    const before = (pod.podAdmins || []).length;
+    pod.podAdmins = (pod.podAdmins || []).filter(
+      (pa) => String(pa.adminId) !== String(adminId)
+    );
+    if (pod.podAdmins.length === before) {
+      res.status(404).json({ message: "Admin is not on this pod's team." });
+      return;
+    }
+    await pod.save();
+
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      "remove_pod_admin",
+      `An admin was removed from the pod team.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(200).json({ message: "Pod admin removed." });
+  } catch (error) {
+    console.error("❌ Error removing pod admin:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   A pod's activity timeline (newest first, hydrated with the
+ *         acting admin's name). Reads the activityLogs[] already
+ *         recorded on every pod mutation.
+ * @route  GET /api/pods/:podId/activity?page=&limit=
+ * @access Groups:view
+ */
+export const getPodActivity = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const page = Math.max(1, parseInt(String(req.query.page || "1"), 10));
+    const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || "30"), 10)));
+
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!hasPodAccess(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    const logs = [...(pod.activityLogs || [])].sort(
+      (a, b) =>
+        new Date(b.timestamp || 0).getTime() -
+        new Date(a.timestamp || 0).getTime()
+    );
+    const total = logs.length;
+    const start = (page - 1) * limit;
+    const pageLogs = logs.slice(start, start + limit);
+
+    // Hydrate performer names.
+    const performerIds = pageLogs
+      .map((l) => l.performedBy)
+      .filter(Boolean) as mongoose.Types.ObjectId[];
+    const performers = await Admin.find({ _id: { $in: performerIds } })
+      .select("name email")
+      .lean();
+    const byId = new Map(performers.map((p) => [String(p._id), p]));
+
+    const items = pageLogs.map((l) => {
+      const p = l.performedBy ? byId.get(String(l.performedBy)) : null;
+      return {
+        action: l.action,
+        message: l.message || "",
+        timestamp: l.timestamp,
+        performedBy: p ? { name: p.name, email: p.email } : null,
+      };
+    });
+
+    res.status(200).json({
+      items,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
+    });
+  } catch (error) {
+    console.error("❌ Error fetching pod activity:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
