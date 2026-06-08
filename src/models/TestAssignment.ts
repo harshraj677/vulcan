@@ -10,7 +10,10 @@ import { type TestMode, TEST_MODES } from "../constants/testEnums.js";
 
 export interface ITestAssignment extends Document {
   testId: Types.ObjectId;
-  podId: Types.ObjectId;
+  // null for public-purchase assignments (the bought test has no pod).
+  // Those always carry a single buyer in targetUserIds, so the
+  // student-side queries match them via the targetUserIds branch.
+  podId: Types.ObjectId | null;
   // If targetUserIds is empty, the assignment applies to every user in
   // the pod. Otherwise it's restricted to the listed users.
   targetUserIds: Types.ObjectId[];
@@ -32,7 +35,8 @@ export interface ITestAssignment extends Document {
 const testAssignmentSchema = new Schema<ITestAssignment>(
   {
     testId: { type: Schema.Types.ObjectId, ref: "Test", required: true, index: true },
-    podId: { type: Schema.Types.ObjectId, ref: "Pod", required: true, index: true },
+    // Nullable: public-purchase assignments have no pod (see interface note).
+    podId: { type: Schema.Types.ObjectId, ref: "Pod", default: null, index: true },
     targetUserIds: [{ type: Schema.Types.ObjectId, ref: "User" }],
     availableFrom: { type: Date, required: true },
     availableUntil: { type: Date, required: true },

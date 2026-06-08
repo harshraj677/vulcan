@@ -9,6 +9,15 @@ export type TestMode = (typeof TEST_MODES)[number];
 export const TEST_STATUSES = ["draft", "published", "archived"] as const;
 export type TestStatus = (typeof TEST_STATUSES)[number];
 
+// Who can reach a test.
+//   private — pod/institution-scoped; access via TestAssignment to pod
+//             members (the original, default behaviour). Requires podId.
+//   public  — listed in the public catalog and purchasable on the
+//             website. No pod. A successful purchase mints a per-buyer
+//             TestAssignment, so the take/grade pipeline is unchanged.
+export const TEST_VISIBILITY = ["private", "public"] as const;
+export type TestVisibility = (typeof TEST_VISIBILITY)[number];
+
 export const TEST_RESULT_VISIBILITY = [
   "immediate",   // student sees score the moment they submit
   "after_close", // student sees score only after availableUntil passes

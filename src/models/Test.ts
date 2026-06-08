@@ -3,9 +3,11 @@ import {
   type TestMode,
   type TestStatus,
   type TestResultVisibility,
+  type TestVisibility,
   TEST_MODES,
   TEST_STATUSES,
   TEST_RESULT_VISIBILITY,
+  TEST_VISIBILITY,
 } from "../constants/testEnums.js";
 
 // A Test owns its sections inline. Sections aren't queried independently
@@ -73,7 +75,8 @@ export interface IProctoringConfig {
 }
 
 export interface ITest extends Document {
-  podId: Types.ObjectId;
+  // null only when visibility === "public" (catalog tests have no pod).
+  podId: Types.ObjectId | null;
   folderId: Types.ObjectId | null;
   title: string;
   description?: string;
@@ -83,6 +86,18 @@ export interface ITest extends Document {
   durationSeconds: number; // total test duration
   sections: ITestSection[];
   proctoringConfig: IProctoringConfig;
+  // ── Public catalog (visibility === "public" only) ──────────────────
+  // A public test is sold on the website. Buying it mints a per-buyer
+  // TestAssignment; these fields seed that assignment + the store card.
+  visibility: TestVisibility;
+  price: number;          // ₹, in major units. Ignored when isFree.
+  isFree: boolean;        // free public test — skips checkout, mints directly
+  validityDays: number | null;  // access window after purchase; null = lifetime
+  publicAttempts: number; // attempt cap once owned; 0 = unlimited
+  // Store-card metadata (only meaningful for public tests).
+  thumbnail?: string | null;
+  summary?: string | null; // short marketing blurb, distinct from description
+  tags: string[];
   // Attempt policy
   maxAttemptsPerStudent: number; // 0 = unlimited
   shuffleQuestions: boolean;
@@ -165,13 +180,35 @@ const proctoringSchema = new Schema<IProctoringConfig>(
 
 const testSchema = new Schema<ITest>(
   {
-    podId: { type: Schema.Types.ObjectId, ref: "Pod", required: true, index: true },
+    podId: {
+      type: Schema.Types.ObjectId,
+      ref: "Pod",
+      // Required for private tests; public catalog tests have no pod.
+      required: function (this: ITest) {
+        return this.visibility !== "public";
+      },
+      default: null,
+      index: true,
+    },
     folderId: { type: Schema.Types.ObjectId, ref: "TestFolder", default: null, index: true },
     title: { type: String, required: [true, "Test title is required"], trim: true },
     description: { type: String, default: "" },
     instructions: { type: [String], default: [] },
     status: { type: String, enum: TEST_STATUSES, default: "draft", index: true },
     mode: { type: String, enum: TEST_MODES, default: "VULCANS" },
+    visibility: {
+      type: String,
+      enum: TEST_VISIBILITY,
+      default: "private",
+      index: true,
+    },
+    price: { type: Number, default: 0, min: 0 },
+    isFree: { type: Boolean, default: false },
+    validityDays: { type: Number, default: null, min: 1 },
+    publicAttempts: { type: Number, default: 1, min: 0 },
+    thumbnail: { type: String, default: null },
+    summary: { type: String, default: null },
+    tags: { type: [String], default: [] },
     durationSeconds: { type: Number, required: true, min: 60 },
     sections: { type: [sectionSchema], default: [] },
     proctoringConfig: { type: proctoringSchema, default: () => ({}) },
@@ -256,5 +293,12 @@ testSchema.index({ podId: 1, title: 1 });
 // lets a single index cover both the pod-filter and the sort, so
 // pagination doesn't pay an in-memory sort cost per request.
 testSchema.index({ podId: 1, updatedAt: -1 }, { name: "browse_tests_recent" });
+
+// Public catalog feed: only published public tests, newest first. Covers
+// both the visibility+status filter and the updatedAt sort in one index.
+testSchema.index(
+  { visibility: 1, status: 1, updatedAt: -1 },
+  { name: "public_catalog_recent" }
+);
 
 export const Test = mongoose.model<ITest>("Test", testSchema);
