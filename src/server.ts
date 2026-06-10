@@ -28,6 +28,8 @@ import trashRoutes from "./routes/trashRoutes.js";
 import testRoutes from "./routes/testRoutes.js";
 import testAttemptRoutes from "./routes/testAttemptRoutes.js";
 import catalogRoutes from "./routes/catalogRoutes.js";
+import subscriptionRoutes from "./routes/subscriptionRoutes.js";
+import { razorpayWebhook } from "./controllers/subscriptionController.js";
 import { initializeSuperAdmin } from "./utils/initializeSuperAdmin.js";
 import { startAIWorker } from "./workers/ai-generation.worker.js";
 import { runAutoPurge } from "./services/softDelete.service.js";
@@ -88,6 +90,16 @@ app.use(
 // ✅ Middleware
 app.use(morgan("dev"));
 app.use(cookieParser());
+
+// Razorpay subscription webhook — MUST be registered before express.json()
+// because signature verification needs the raw request body. Its own
+// express.raw parser gives the handler a Buffer.
+app.post(
+  "/api/webhooks/razorpay",
+  express.raw({ type: "*/*" }),
+  razorpayWebhook as unknown as express.RequestHandler
+);
+
 app.use(express.json({ limit: "50mb" })); // 50 MB payload size; increase if needed
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
@@ -134,6 +146,8 @@ app.use("/api/test-attempts", testAttemptRoutes);
 // Public storefront for purchasable quizzes. UNAUTHENTICATED — only
 // published public tests, store-safe fields only.
 app.use("/api/catalog", catalogRoutes);
+// Subscription plans + lifecycle (webhook mounted separately, above).
+app.use("/api/subscriptions", subscriptionRoutes);
 
 // ✅ Health and Root routes
 app.get("/", (_req: Request, res: Response) => {
