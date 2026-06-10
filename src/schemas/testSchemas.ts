@@ -110,6 +110,7 @@ const testBaseSchema = z
     isFree: z.boolean().default(false),
     validityDays: z.number().int().min(1).max(3650).nullable().default(null),
     publicAttempts: z.number().int().min(0).max(100).default(1),
+    subscriptionTier: z.number().int().min(0).max(100).default(0),
     thumbnail: z.string().url().max(2000).nullable().optional(),
     summary: z.string().max(500).nullable().optional(),
     tags: z.array(z.string().max(40)).max(20).default([]),

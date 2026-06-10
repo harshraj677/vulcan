@@ -14,7 +14,7 @@ const PUBLIC_FILTER = { visibility: "public", status: "published" } as const;
 // `sections` (built into a count-only summary on detail), NO podId,
 // NO createdBy.
 const CARD_FIELDS =
-  "title summary thumbnail price isFree validityDays publicAttempts tags " +
+  "title summary thumbnail price isFree validityDays publicAttempts subscriptionTier tags " +
   "durationSeconds totalQuestions totalMarks mode updatedAt";
 
 /** GET /api/catalog — paginated public catalog with optional search + tag filter. */

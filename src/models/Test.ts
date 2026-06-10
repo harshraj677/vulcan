@@ -94,6 +94,9 @@ export interface ITest extends Document {
   isFree: boolean;        // free public test — skips checkout, mints directly
   validityDays: number | null;  // access window after purchase; null = lifetime
   publicAttempts: number; // attempt cap once owned; 0 = unlimited
+  // Subscription access: 0 = not included in any plan. N ≥ 1 means a
+  // subscriber whose plan level ≥ N can take this test without buying it.
+  subscriptionTier: number;
   // Store-card metadata (only meaningful for public tests).
   thumbnail?: string | null;
   summary?: string | null; // short marketing blurb, distinct from description
@@ -206,6 +209,7 @@ const testSchema = new Schema<ITest>(
     isFree: { type: Boolean, default: false },
     validityDays: { type: Number, default: null, min: 1 },
     publicAttempts: { type: Number, default: 1, min: 0 },
+    subscriptionTier: { type: Number, default: 0, min: 0, index: true },
     thumbnail: { type: String, default: null },
     summary: { type: String, default: null },
     tags: { type: [String], default: [] },

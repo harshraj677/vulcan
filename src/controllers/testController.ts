@@ -181,6 +181,7 @@ export const createTest = async (req: Request, res: Response): Promise<void> => 
       isFree,
       validityDays,
       publicAttempts,
+      subscriptionTier,
       thumbnail,
       summary,
       tags,
@@ -230,6 +231,7 @@ export const createTest = async (req: Request, res: Response): Promise<void> => 
       isFree: isPublic ? !!isFree : false,
       validityDays: isPublic ? validityDays ?? null : null,
       publicAttempts: isPublic ? publicAttempts ?? 1 : 1,
+      subscriptionTier: isPublic ? subscriptionTier ?? 0 : 0,
       thumbnail: thumbnail ?? null,
       summary: summary ?? null,
       tags: Array.isArray(tags) ? tags : [],
@@ -333,7 +335,7 @@ export const updateTest = async (req: Request, res: Response): Promise<void> => 
       "includeInLeaderboard", "status", "folderId",
       // Public catalog fields (super-admin only, guarded above).
       "visibility", "price", "isFree", "validityDays", "publicAttempts",
-      "thumbnail", "summary", "tags",
+      "subscriptionTier", "thumbnail", "summary", "tags",
     ];
     const $set: any = { updatedBy: (req as any).account?._id };
     for (const f of fields) {
