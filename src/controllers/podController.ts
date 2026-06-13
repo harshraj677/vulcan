@@ -2807,6 +2807,153 @@ export const clonePod = async (req: Request, res: Response): Promise<void> => {
 };
 
 /**
+ * Walk up from `candidateId` following parentPodId. Returns true if
+ * `ancestorId` is encountered (i.e. candidate is the ancestor itself or sits
+ * below it). Used to reject reparenting a pod under one of its own descendants,
+ * which would create a cycle. Bounded depth guards against pre-existing cycles.
+ */
+const isPodAncestorOf = async (
+  ancestorId: mongoose.Types.ObjectId | string,
+  candidateId: mongoose.Types.ObjectId | string | null | undefined
+): Promise<boolean> => {
+  let current: any = candidateId;
+  let depth = 0;
+  const target = ancestorId.toString();
+  while (current && depth < 50) {
+    if (current.toString() === target) return true;
+    const p: any = await Pod.findById(current).select("parentPodId");
+    current = p?.parentPodId;
+    depth++;
+  }
+  return false;
+};
+
+/**
+ * Recompute path + nestingLevel for every descendant of `parent`, depth-first.
+ * Call after `parent`'s own path/nestingLevel have been updated.
+ */
+const recomputePodSubtree = async (parent: IPod): Promise<void> => {
+  const children = await Pod.find({ parentPodId: parent._id });
+  for (const child of children) {
+    child.nestingLevel = (parent.nestingLevel || 0) + 1;
+    child.path = `${parent.path || parent.name} > ${child.name}`;
+    await child.save();
+    await recomputePodSubtree(child);
+  }
+};
+
+/**
+ * @desc   Move a pod under a new parent (or to the root). Validates the move
+ *         (no self/cycle, parent can't be private), fixes both parents'
+ *         childPods arrays, and recomputes path/nestingLevel for the pod and
+ *         its entire subtree.
+ * @route  PATCH /api/pods/:podId/move
+ * @access Groups:edit
+ */
+export const movePod = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const { newParentId } = req.body as { newParentId?: string | null };
+
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!canWritePod(requester, pod)) {
+      res.status(403).json({ message: "You do not have permission to move this pod." });
+      return;
+    }
+
+    const targetParentId = newParentId || null;
+
+    // No-op: already at the requested location.
+    if ((pod.parentPodId?.toString() || null) === targetParentId) {
+      res.status(200).json({ message: "Pod already at that location.", pod });
+      return;
+    }
+
+    let newParent: IPod | null = null;
+    if (targetParentId) {
+      if (targetParentId === String(pod._id)) {
+        res.status(400).json({ message: "A pod cannot be its own parent." });
+        return;
+      }
+      newParent = await Pod.findById(targetParentId);
+      if (!newParent) {
+        res.status(404).json({ message: "Target parent pod not found." });
+        return;
+      }
+      if (!canWritePod(requester, newParent)) {
+        res
+          .status(403)
+          .json({ message: "You do not have permission on the target parent pod." });
+        return;
+      }
+      if (newParent.type === "private") {
+        res
+          .status(400)
+          .json({ message: "Private pods cannot have child pods." });
+        return;
+      }
+      // Reject moving a pod under one of its own descendants (cycle).
+      if (
+        await isPodAncestorOf(
+          pod._id as mongoose.Types.ObjectId,
+          newParent._id as mongoose.Types.ObjectId
+        )
+      ) {
+        res
+          .status(400)
+          .json({ message: "Cannot move a pod under one of its own descendants." });
+        return;
+      }
+    }
+
+    const oldParentId = pod.parentPodId;
+
+    // Detach from the old parent's childPods.
+    if (oldParentId) {
+      await Pod.findByIdAndUpdate(oldParentId, {
+        $pull: { childPods: pod._id },
+      });
+    }
+
+    // Attach to the new parent and recompute this pod's position.
+    if (newParent) {
+      await Pod.findByIdAndUpdate(newParent._id, {
+        $addToSet: { childPods: pod._id },
+      });
+      pod.parentPodId = newParent._id as mongoose.Types.ObjectId;
+      pod.nestingLevel = (newParent.nestingLevel || 0) + 1;
+      pod.path = `${newParent.path || newParent.name} > ${pod.name}`;
+    } else {
+      pod.parentPodId = null;
+      pod.nestingLevel = 0;
+      pod.path = pod.name;
+    }
+
+    await pod.save();
+    await recomputePodSubtree(pod);
+
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      "move",
+      newParent
+        ? `Pod "${pod.name}" moved under "${newParent.name}".`
+        : `Pod "${pod.name}" moved to the root level.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(200).json({ message: "Pod moved successfully.", pod });
+  } catch (error) {
+    console.error("❌ Error moving pod:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
  * @desc   Transfer a pod's managing admin to another EXISTING admin (by email).
  *         By default a non-existent email is rejected (404) so a typo can't
  *         silently mint an orphan admin account. Pass `?invite=true` to

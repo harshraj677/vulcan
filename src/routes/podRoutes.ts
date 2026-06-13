@@ -22,6 +22,7 @@ import {
   exportPodUsersToExcel,
   togglePodArchiveStatus,
   clonePod,
+  movePod,
   getPodAdmins,
   addPodAdmin,
   updatePodAdminRole,
@@ -213,6 +214,13 @@ router.post(
   "/:podId/clone",
   requirePermission("Groups", "create") as RequestHandler,
   clonePod as RequestHandler
+);
+
+// ✅ Move Pod (reparent within the hierarchy)
+router.patch(
+  "/:podId/move",
+  requirePermission("Groups", "edit") as RequestHandler,
+  movePod as RequestHandler
 );
 
 // ✅ Pod Team (admins assigned to a pod)
