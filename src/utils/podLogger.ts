@@ -21,15 +21,24 @@ export const logPodActivity = async (
 ): Promise<void> => {
   try {
     // ✅ Log activity in the pod document
+    // Cap the embedded log at the most recent MAX_ACTIVITY_LOGS entries via
+    // $push + $slice so the pod document can't grow without bound. (A future
+    // migration to a dedicated collection is tracked separately.)
+    const MAX_ACTIVITY_LOGS = 500;
     const pod = await Pod.findByIdAndUpdate(
       podId,
       {
         $push: {
           activityLogs: {
-            action,
-            message,
-            performedBy,
-            timestamp: new Date(),
+            $each: [
+              {
+                action,
+                message,
+                performedBy,
+                timestamp: new Date(),
+              },
+            ],
+            $slice: -MAX_ACTIVITY_LOGS,
           },
         },
       },

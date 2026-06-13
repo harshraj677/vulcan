@@ -21,6 +21,7 @@ import {
 } from "../utils/email.js";
 import { hasPodAccess, canWritePod, hasPodAccessDeep } from "../utils/access.js";
 import { logPodActivity } from "../utils/podLogger.js";
+import { reservePodLicenses } from "../utils/podLicenses.js";
 import {
   recordLicenseAssignment,
   recordLicenseDeduction,
@@ -90,9 +91,17 @@ export const createPod = async (req: Request, res: Response): Promise<void> => {
       podPath = `${parentPod.path || parentPod.name} > ${name}`;
     }
 
-    const existingPod = await Pod.findOne({ name });
+    // Names are unique per creator among non-deleted pods (matches the partial
+    // unique index on the Pod model; the index is the race-safe backstop).
+    const existingPod = await Pod.findOne({
+      name,
+      createdBy: creator._id,
+      isDeleted: false,
+    });
     if (existingPod) {
-      res.status(409).json({ message: "Pod with this name already exists." });
+      res
+        .status(409)
+        .json({ message: "You already have a pod with this name." });
       return;
     }
 
@@ -212,7 +221,13 @@ export const createPod = async (req: Request, res: Response): Promise<void> => {
     );
 
     res.status(201).json({ message: "Pod created successfully.", pod });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 11000) {
+      res
+        .status(409)
+        .json({ message: "You already have a pod with this name." });
+      return;
+    }
     console.error("❌ Error creating pod:", error);
     res.status(500).json({ message: "Internal server error." });
   }
@@ -743,7 +758,41 @@ export const bulkAddPodUsers = async (
       return;
     }
 
-    // License checking removed as per user request to allow sub admins to freely assign licenses
+    // Reserve the total licenses this batch will consume BEFORE creating any
+    // users, so an over-allocation rejects the whole batch atomically rather
+    // than leaving partially-created users behind. Super admins may overflow.
+    const totalNewLicenses = newUsers.reduce(
+      (sum: number, u: any) => sum + (Number(u.licenses) || 0),
+      0
+    );
+    const existingEmails = existingUsers
+      .map((u: any) => u.email?.toLowerCase())
+      .filter(Boolean);
+    const existingDocs = existingEmails.length
+      ? await User.find({ email: { $in: existingEmails } }).select("email licenses")
+      : [];
+    const prevByEmail = new Map<string, number>(
+      existingDocs.map((d: any) => [d.email.toLowerCase(), d.licenses || 0])
+    );
+    const totalExistingIncrease = existingUsers.reduce((sum: number, u: any) => {
+      const prev = prevByEmail.get(u.email?.toLowerCase()) || 0;
+      return sum + Math.max(0, (Number(u.licenses) || 0) - prev);
+    }, 0);
+    const totalLicenseDelta = totalNewLicenses + totalExistingIncrease;
+
+    if (totalLicenseDelta > 0) {
+      const reservation = await reservePodLicenses(
+        pod._id as mongoose.Types.ObjectId,
+        totalLicenseDelta,
+        !!admin.isSuperAdmin
+      );
+      if (!reservation.ok) {
+        res.status(400).json({
+          message: `Not enough licenses available in this pod. ${reservation.available} remaining, ${totalLicenseDelta} requested for this batch.`,
+        });
+        return;
+      }
+    }
 
     const isLocked = pod.type !== "private";
 
@@ -882,18 +931,9 @@ export const bulkAddPodUsers = async (
     );
 
 
-    // ✅ Update pod's assigned licenses count
-    const totalNewLicenses = newUsers.reduce((sum: number, user: any) => sum + (user.licenses || 0), 0);
-    const totalExistingLicenseIncrease = existingUsers.reduce((sum: number, user: any, index: number) => {
-      const existing = updatedUsers[index];
-      if (!existing) return sum;
-      const previousLicenses = existing.licenses || 0;
-      const newLicenses = user.licenses || 0;
-      return sum + Math.max(0, newLicenses - previousLicenses);
-    }, 0);
-    
-    pod.assignedLicenses = (pod.assignedLicenses || 0) + totalNewLicenses + totalExistingLicenseIncrease;
-
+    // Pool count already reserved atomically via reservePodLicenses above —
+    // do not mutate pod.assignedLicenses here (pod.save() persists only the
+    // invitedUsers changes, which are not part of the reserved field).
     await pod.save();
 
     // ✅ Phase 2: Fire-and-forget email sending (non-blocking)
@@ -972,7 +1012,28 @@ export const addSingleUserToPod = async (
     });
     const isNewUser = !user;
 
-    // License checking removed to allow sub admins to freely assign licenses
+    // Reserve licenses atomically against the pod pool BEFORE creating/updating
+    // the user, so a rejected pool can never leave an orphaned assignment.
+    // Super admins may overflow the ceiling (explicit override).
+    const requestedLicenses = Number(licenses) || 0;
+    const previousLicenses = user?.licenses || 0;
+    const licenseDelta = isNewUser
+      ? requestedLicenses
+      : Math.max(0, requestedLicenses - previousLicenses);
+
+    if (licenseDelta > 0) {
+      const reservation = await reservePodLicenses(
+        pod._id as mongoose.Types.ObjectId,
+        licenseDelta,
+        !!requester.isSuperAdmin
+      );
+      if (!reservation.ok) {
+        res.status(400).json({
+          message: `Not enough licenses available in this pod. ${reservation.available} remaining, ${licenseDelta} requested.`,
+        });
+        return;
+      }
+    }
 
     const profession =
       pod.type === "institution"
@@ -1017,9 +1078,7 @@ export const addSingleUserToPod = async (
           "Pod Assignment",
           `Licenses assigned during pod user creation for pod "${pod.name}"`
         );
-        
-        // Update pod's assigned licenses count
-        pod.assignedLicenses = (pod.assignedLicenses || 0) + licenses;
+        // Pool count already incremented atomically via reservePodLicenses above.
       }
 
       // ✅ Fire-and-forget email sending (non-blocking) - failures won't crash the endpoint
@@ -1037,8 +1096,7 @@ export const addSingleUserToPod = async (
         status: "pending",
       });
     } else {
-      const previousLicenses = user?.licenses || 0;
-
+      // previousLicenses computed above (before the reservation).
       if (profileLocked && user) {
         Object.assign(user, userDetails);
         await user.save();
@@ -1062,9 +1120,7 @@ export const addSingleUserToPod = async (
           "Pod Assignment",
           `Licenses assigned during pod user update for pod "${pod.name}"`
         );
-        
-        // Update pod's assigned licenses count
-        pod.assignedLicenses = (pod.assignedLicenses || 0) + licensesDifference;
+        // Pool count already incremented atomically via reservePodLicenses above.
       }
 
       const invite = pod.invitedUsers?.find((i) => i.email.toLowerCase() === email.toLowerCase());
@@ -2476,11 +2532,18 @@ export const updatePod = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // Rename → enforce uniqueness and recompute the breadcrumb path.
+    // Rename → enforce per-creator uniqueness and recompute the breadcrumb path.
     if (name && name !== pod.name) {
-      const dup = await Pod.findOne({ name, _id: { $ne: pod._id } });
+      const dup = await Pod.findOne({
+        name,
+        createdBy: pod.createdBy,
+        isDeleted: false,
+        _id: { $ne: pod._id },
+      });
       if (dup) {
-        res.status(409).json({ message: "Pod with this name already exists." });
+        res
+          .status(409)
+          .json({ message: "You already have a pod with this name." });
         return;
       }
       pod.name = name;
@@ -2523,7 +2586,13 @@ export const updatePod = async (req: Request, res: Response): Promise<void> => {
     );
 
     res.status(200).json({ message: "Pod updated successfully.", pod });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 11000) {
+      res
+        .status(409)
+        .json({ message: "You already have a pod with this name." });
+      return;
+    }
     console.error("❌ Error updating pod:", error);
     res.status(500).json({ message: "Internal server error." });
   }
@@ -2592,10 +2661,17 @@ export const clonePod = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // Find a unique "X (Copy)", "X (Copy 2)", … name.
+    // Find a unique "X (Copy)", "X (Copy 2)", … name, scoped to the new owner
+    // among non-deleted pods (matches the partial unique index).
     let cloneName = `${source.name} (Copy)`;
     let n = 1;
-    while (await Pod.findOne({ name: cloneName })) {
+    while (
+      await Pod.findOne({
+        name: cloneName,
+        createdBy: requester._id,
+        isDeleted: false,
+      })
+    ) {
       n += 1;
       cloneName = `${source.name} (Copy ${n})`;
     }
@@ -2634,15 +2710,23 @@ export const clonePod = async (req: Request, res: Response): Promise<void> => {
     );
 
     res.status(201).json({ message: "Pod cloned successfully.", pod: clone });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 11000) {
+      res
+        .status(409)
+        .json({ message: "A pod with this name already exists for you." });
+      return;
+    }
     console.error("❌ Error cloning pod:", error);
     res.status(500).json({ message: "Internal server error." });
   }
 };
 
 /**
- * @desc   Transfer a pod's managing admin to another admin (by email).
- *         Creates + invites the admin if they don't exist yet.
+ * @desc   Transfer a pod's managing admin to another EXISTING admin (by email).
+ *         By default a non-existent email is rejected (404) so a typo can't
+ *         silently mint an orphan admin account. Pass `?invite=true` to
+ *         explicitly opt into creating + inviting a brand-new admin.
  * @route  PUT /api/pods/:podId/transfer-admin
  * @access Groups:edit
  */
@@ -2654,6 +2738,8 @@ export const transferPodAdmin = async (
     const requester = req.account;
     const { podId } = req.params;
     const { newAdminEmail } = req.body as { newAdminEmail?: string };
+    const allowInvite =
+      req.query.invite === "true" || req.body?.invite === true;
 
     if (!newAdminEmail) {
       res.status(400).json({ message: "newAdminEmail is required." });
@@ -2672,6 +2758,14 @@ export const transferPodAdmin = async (
 
     let admin = await Admin.findOne({ email: newAdminEmail.toLowerCase() });
     if (!admin) {
+      // Default: reject rather than create a ghost account on an email typo.
+      if (!allowInvite) {
+        res.status(404).json({
+          message:
+            "No admin found with that email. Invite them first, or retry with invite=true to create and invite a new admin.",
+        });
+        return;
+      }
       const setupToken = jwt.sign(
         { email: newAdminEmail },
         process.env.JWT_SECRET!,

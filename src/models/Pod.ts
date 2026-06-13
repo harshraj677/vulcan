@@ -146,6 +146,12 @@ podSchema.virtual("availableLicenses").get(function (this: IPod) {
 
 podSchema.index({ name: 1 });
 podSchema.index({ createdBy: 1 });
+// Race-safe uniqueness: a creator cannot have two live pods with the same name.
+// Partial filter excludes soft-deleted pods so their names are freed for reuse.
+podSchema.index(
+  { createdBy: 1, name: 1 },
+  { unique: true, partialFilterExpression: { isDeleted: false } }
+);
 podSchema.index({ type: 1 });
 // Nested pod indexes
 podSchema.index({ parentPodId: 1 });
