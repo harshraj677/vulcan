@@ -10,6 +10,7 @@ import mongoose from "mongoose";
 
 import { Pod, type IPod } from "../models/Pod.js";
 import { TestAttempt } from "../models/TestAttempt.js";
+import { Test } from "../models/Test.js";
 import { User } from "../models/User.js";
 import { Admin } from "../models/Admin.js";
 import { Role } from "../models/Role.js";
@@ -1739,6 +1740,85 @@ export const getPodAnalytics = async (
       }
     }
 
+    // ── Chart series (computed via aggregation on the denormalised podId) ──
+    // scoreTrend         = avg score % + attempt count per day
+    // perTest            = avg score % + attempts + distinct takers per test
+    // scoreDistribution  = histogram of score % into 5 buckets
+    const podObjectId = pod._id;
+    const [scoreTrendRaw, perTestRaw, distributionRaw] = await Promise.all([
+      TestAttempt.aggregate([
+        { $match: { podId: podObjectId, status: { $in: SUBMITTED } } },
+        {
+          $group: {
+            _id: {
+              $dateToString: { format: "%Y-%m-%d", date: "$submittedAt" },
+            },
+            avgScore: { $avg: "$percentage" },
+            attempts: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      TestAttempt.aggregate([
+        { $match: { podId: podObjectId, status: { $in: SUBMITTED } } },
+        {
+          $group: {
+            _id: "$testId",
+            avgScore: { $avg: "$percentage" },
+            attempts: { $sum: 1 },
+            takers: { $addToSet: "$userId" },
+          },
+        },
+        { $sort: { attempts: -1 } },
+        { $limit: 20 },
+      ]),
+      TestAttempt.aggregate([
+        { $match: { podId: podObjectId, status: { $in: SUBMITTED } } },
+        {
+          $bucket: {
+            groupBy: "$percentage",
+            boundaries: [0, 20, 40, 60, 80, 101],
+            default: "other",
+            output: { count: { $sum: 1 } },
+          },
+        },
+      ]),
+    ]);
+
+    // Resolve test titles for the per-test series.
+    const perTestIds = perTestRaw.map((r: any) => r._id).filter(Boolean);
+    const testTitleById = new Map<string, string>();
+    if (perTestIds.length > 0) {
+      const tests = await Test.find({ _id: { $in: perTestIds } }).select("title");
+      tests.forEach((t: any) => testTitleById.set(String(t._id), t.title));
+    }
+
+    const scoreTrend = scoreTrendRaw.map((r: any) => ({
+      date: r._id,
+      avgScore: Math.round(r.avgScore || 0),
+      attempts: r.attempts,
+    }));
+    const perTest = perTestRaw.map((r: any) => ({
+      testId: r._id,
+      title: testTitleById.get(String(r._id)) || "Untitled test",
+      avgScore: Math.round(r.avgScore || 0),
+      attempts: r.attempts,
+      takers: Array.isArray(r.takers) ? r.takers.length : 0,
+    }));
+    const bucketLabels: Record<string, string> = {
+      "0": "0–19%",
+      "20": "20–39%",
+      "40": "40–59%",
+      "60": "60–79%",
+      "80": "80–100%",
+    };
+    const scoreDistribution = distributionRaw
+      .filter((r: any) => r._id !== "other")
+      .map((r: any) => ({
+        bucket: bucketLabels[String(r._id)] ?? String(r._id),
+        count: r.count,
+      }));
+
     res.status(200).json({
       podId: pod._id,
       podName: pod.name,
@@ -1751,6 +1831,10 @@ export const getPodAnalytics = async (
       institutionUsers,
       organizationUsers,
       privateUsers,
+      // Chart series
+      scoreTrend,
+      perTest,
+      scoreDistribution,
     });
   } catch (error) {
     console.error("❌ Error fetching pod analytics:", error);
