@@ -9,6 +9,7 @@ import { Readable } from "stream";
 import mongoose from "mongoose";
 
 import { Pod, type IPod } from "../models/Pod.js";
+import { TestAttempt } from "../models/TestAttempt.js";
 import { User } from "../models/User.js";
 import { Admin } from "../models/Admin.js";
 import { Role } from "../models/Role.js";
@@ -1645,11 +1646,50 @@ export const getPodAnalytics = async (
     ).length;
     const privateUsers = totalUsers - institutionUsers - organizationUsers;
 
+    // ── Engagement metrics (real, computed from attempts) ──────────────
+    // activeUsers   = distinct pod members who have submitted ≥1 attempt.
+    // completionRate = of every (member × assigned test) pair, the % that
+    //                  has a submitted/auto-submitted attempt. 0 when the
+    //                  pod has no members or no assigned tests.
+    const memberObjectIds = userIds.map((u: any) => u._id).filter(Boolean);
+    const assignedTestIds = (pod.assignedTests || []) as any[];
+    const SUBMITTED = ["submitted", "auto_submitted"];
+
+    let activeUsers = 0;
+    let completionRate = 0;
+    if (memberObjectIds.length > 0) {
+      const activeIds = await TestAttempt.distinct("userId", {
+        userId: { $in: memberObjectIds },
+        status: { $in: SUBMITTED },
+      });
+      activeUsers = activeIds.length;
+
+      if (assignedTestIds.length > 0) {
+        // Count distinct (user, test) pairs that have a submitted attempt.
+        const completedPairs = await TestAttempt.aggregate([
+          {
+            $match: {
+              userId: { $in: memberObjectIds },
+              testId: { $in: assignedTestIds },
+              status: { $in: SUBMITTED },
+            },
+          },
+          { $group: { _id: { u: "$userId", t: "$testId" } } },
+          { $count: "n" },
+        ]);
+        const completed = completedPairs[0]?.n ?? 0;
+        const expected = memberObjectIds.length * assignedTestIds.length;
+        completionRate = expected > 0 ? Math.round((completed / expected) * 100) : 0;
+      }
+    }
+
     res.status(200).json({
       podId: pod._id,
       podName: pod.name,
       totalUsers,
       verifiedUsers,
+      activeUsers,
+      completionRate,
       pendingUsers: totalUsers - verifiedUsers,
       profileLockedCount,
       institutionUsers,
