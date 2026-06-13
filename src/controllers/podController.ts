@@ -19,7 +19,7 @@ import {
   sendPodUserInviteEmail,
   sendPrivatePodRegistrationEmail,
 } from "../utils/email.js";
-import { hasPodAccess } from "../utils/access.js";
+import { hasPodAccess, canWritePod, hasPodAccessDeep } from "../utils/access.js";
 import { logPodActivity } from "../utils/podLogger.js";
 import {
   recordLicenseAssignment,
@@ -81,7 +81,7 @@ export const createPod = async (req: Request, res: Response): Promise<void> => {
       }
 
       // Check if requester has access to parent pod
-      if (!hasPodAccess(creator, parentPod)) {
+      if (!canWritePod(creator, parentPod)) {
         res.status(403).json({ message: "Access denied to parent pod." });
         return;
       }
@@ -340,7 +340,7 @@ export const getPodById = async (
       return;
     }
 
-    if (!hasPodAccess(requester, pod)) {
+    if (!(await hasPodAccessDeep(requester, pod))) {
       res.status(403).json({ message: "Access denied." });
       return;
     }
@@ -374,7 +374,7 @@ export const getPodHierarchy = async (
       return;
     }
 
-    if (!hasPodAccess(requester, pod)) {
+    if (!(await hasPodAccessDeep(requester, pod))) {
       res.status(403).json({ message: "Access denied." });
       return;
     }
@@ -736,7 +736,7 @@ export const bulkAddPodUsers = async (
       return;
     }
 
-    if (!hasPodAccess(admin, pod)) {
+    if (!canWritePod(admin, pod)) {
       res
         .status(403)
         .json({ message: "You do not have permission to modify this pod." });
@@ -958,7 +958,7 @@ export const addSingleUserToPod = async (
       return;
     }
 
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res
         .status(403)
         .json({ message: "You do not have permission to modify this pod." });
@@ -1148,7 +1148,7 @@ export const removePodUser = async (
     }
 
     // ✅ Centralized access control
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res
         .status(403)
         .json({ message: "You do not have permission to modify this pod." });
@@ -1232,7 +1232,7 @@ export const permanentlyDeleteUser = async (
     }
 
     // ✅ Centralized access control
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res
         .status(403)
         .json({ message: "You do not have permission to modify this pod." });
@@ -1319,7 +1319,7 @@ export const softDeletePod = async (
     }
 
     // ✅ Centralized permission check
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res
         .status(403)
         .json({ message: "You do not have permission to delete this pod." });
@@ -1493,7 +1493,7 @@ export const restorePod = async (
     }
 
     // ✅ Centralized access check
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res
         .status(403)
         .json({ message: "You do not have permission to restore this pod." });
@@ -2471,7 +2471,7 @@ export const updatePod = async (req: Request, res: Response): Promise<void> => {
       res.status(404).json({ message: "Pod not found." });
       return;
     }
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res.status(403).json({ message: "Access denied to this pod." });
       return;
     }
@@ -2546,7 +2546,7 @@ export const togglePodArchiveStatus = async (
       res.status(404).json({ message: "Pod not found." });
       return;
     }
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res.status(403).json({ message: "Access denied to this pod." });
       return;
     }
@@ -2587,7 +2587,7 @@ export const clonePod = async (req: Request, res: Response): Promise<void> => {
       res.status(404).json({ message: "Pod not found." });
       return;
     }
-    if (!hasPodAccess(requester, source)) {
+    if (!canWritePod(requester, source)) {
       res.status(403).json({ message: "Access denied to this pod." });
       return;
     }
@@ -2665,7 +2665,7 @@ export const transferPodAdmin = async (
       res.status(404).json({ message: "Pod not found." });
       return;
     }
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res.status(403).json({ message: "Access denied to this pod." });
       return;
     }
@@ -2721,7 +2721,7 @@ export const resendPodInvites = async (
       res.status(404).json({ message: "Pod not found." });
       return;
     }
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res.status(403).json({ message: "Access denied to this pod." });
       return;
     }
@@ -2924,7 +2924,7 @@ export const addPodAdmin = async (
       res.status(404).json({ message: "Pod not found." });
       return;
     }
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res.status(403).json({ message: "Access denied to this pod." });
       return;
     }
@@ -3001,7 +3001,7 @@ export const updatePodAdminRole = async (
       res.status(404).json({ message: "Pod not found." });
       return;
     }
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res.status(403).json({ message: "Access denied to this pod." });
       return;
     }
@@ -3047,7 +3047,7 @@ export const removePodAdmin = async (
       res.status(404).json({ message: "Pod not found." });
       return;
     }
-    if (!hasPodAccess(requester, pod)) {
+    if (!canWritePod(requester, pod)) {
       res.status(403).json({ message: "Access denied to this pod." });
       return;
     }
