@@ -1,5 +1,5 @@
 import mongoose, { Schema, Document, Types } from "mongoose";
-import crypto from "crypto";
+import { normalizeContent, buildCanonical, computeContentHash } from "../utils/questionNormalize.js";
 import {
   type QuestionType,
   type BloomLevel,
@@ -117,6 +117,8 @@ export interface IQuestion extends Document {
   qualityStatus: "pending" | "approved" | "rejected" | "needs_review";
   duplicateOf?: Types.ObjectId;
   contentHash?: string;
+  canonical_question?: string | null;
+  normalized?: string | null;
   rubricId?: Types.ObjectId;
   createdBy: Types.ObjectId;
   updatedBy?: Types.ObjectId;
@@ -347,7 +349,14 @@ const questionSchema = new Schema<IQuestion>(
     contentHash: {
       type: String,
       default: null,
-      index: true,
+    },
+    canonical_question: {
+      type: String,
+      default: null,
+    },
+    normalized: {
+      type: String,
+      default: null,
     },
     rubricId: {
       type: Schema.Types.ObjectId,
@@ -379,21 +388,19 @@ const excludeSoftDeleted = function (this: any, next: () => void) {
 };
 questionSchema.pre(["find", "findOne", "findOneAndUpdate", "countDocuments", "updateMany", "updateOne"] as any, excludeSoftDeleted);
 
-// --- Pre-save: generate content hash for duplicate detection ---
+// --- Pre-save: generate dedup fields whenever content changes ---
 questionSchema.pre("save", function (next) {
   const doc = this as any;
   if (doc.isModified("content")) {
-    const normalized = doc.content
-      .replace(/<[^>]*>/g, "") // strip HTML tags
-      .replace(/\s+/g, " ")   // normalize whitespace
-      .trim()
-      .toLowerCase();
-    doc.contentHash = crypto.createHash("md5").update(normalized).digest("hex");
+    const norm = normalizeContent(doc.content);
+    doc.normalized = norm;
+    doc.contentHash = computeContentHash(doc.content);
+    doc.canonical_question = buildCanonical(norm);
   }
   next();
 });
 
-// --- Compound indexes from acceptance criteria ---
+// --- Compound indexes ---
 questionSchema.index({ tenantId: 1, bankId: 1, isActive: 1 });
 questionSchema.index({ tenantId: 1, subject: 1, topic: 1, difficulty: 1 });
 questionSchema.index({ tenantId: 1, type: 1 });
@@ -402,5 +409,7 @@ questionSchema.index({ folderId: 1, isActive: 1 });
 questionSchema.index({ bankId: 1, folderId: 1 });
 questionSchema.index({ tenantId: 1, idNumber: 1 }, { sparse: true });
 questionSchema.index({ tenantId: 1, status: 1 });
+questionSchema.index({ tenantId: 1, contentHash: 1 });
+questionSchema.index({ tenantId: 1, canonical_question: 1 }, { sparse: true });
 
 export const Question = mongoose.model<IQuestion>("Question", questionSchema);

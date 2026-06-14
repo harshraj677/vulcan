@@ -44,6 +44,7 @@ export interface ISectionPoolSpec {
 }
 
 export interface ITestSection {
+  _id?: Types.ObjectId;
   title: string;
   description?: string;
   order: number;

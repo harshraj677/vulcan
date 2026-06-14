@@ -3,6 +3,7 @@ import { Question } from "../models/Question.js";
 import { QuestionFolder } from "../models/QuestionFolder.js";
 import { QuestionVersion } from "../models/QuestionVersion.js";
 import { validatePayload, validateCaseStudyMarksCap } from "../services/question.service.js";
+import { dedupeQuestionBatch } from "../services/dedup.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
 import { generateExplanation } from "../services/geminiExplain.service.js";
 import { gradeFreeResponse } from "../services/geminiGrade.service.js";
@@ -477,6 +478,7 @@ export const bulkImportQuestions = async (
       invalid: 0,
       errors: [] as { index: number; error: string }[],
       created: [] as any[],
+      duplicates: [] as { index: number; duplicateType: string; duplicateOf: string | null }[],
     };
     const INSERT_CHUNK_SIZE = 200;
 
@@ -574,6 +576,31 @@ export const bulkImportQuestions = async (
         version: 1,
         createdBy: req.account?._id,
       });
+    }
+
+    // Enrich valid questions with dedup fields (normalized, contentHash, canonical_question).
+    // Two bulk DB queries cover the whole batch — no per-row round trips.
+    if (validQuestions.length > 0) {
+      const dedupResults = await dedupeQuestionBatch(validQuestions, tenantId);
+      for (let i = 0; i < validQuestions.length; i++) {
+        const { question: enriched, dedup } = dedupResults[i]!;
+        validQuestions[i] = {
+          ...validQuestions[i],
+          normalized: enriched.normalized,
+          contentHash: enriched.contentHash,
+          canonical_question: enriched.canonical_question,
+        };
+        if (dedup.isDuplicate) {
+          results.duplicates.push({
+            index: validQuestions[i]._rowIndex,
+            duplicateType: dedup.duplicateType!,
+            duplicateOf: dedup.duplicateOf,
+          });
+          if (dedup.duplicateOf) {
+            validQuestions[i].duplicateOf = dedup.duplicateOf;
+          }
+        }
+      }
     }
 
     // If dry run, return validation results without writing to DB

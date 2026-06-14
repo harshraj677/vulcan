@@ -1,4 +1,4 @@
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
 // Per-endpoint rate limits for the test engine. Tuned to typical
 // real-world usage rather than worst-case spam:
@@ -17,8 +17,12 @@ import rateLimit from "express-rate-limit";
 // `protect` runs first — but the fallback prevents an undefined-key
 // crash if the chain ever changes).
 
-const userKey = (req: any): string =>
-  String(req.user?._id || req.account?._id || req.ip || "anon");
+const userKey = (req: any): string => {
+  const userId = req.user?._id || req.account?._id;
+  if (userId) return String(userId);
+  // Use ipKeyGenerator for IPv6 safety
+  return ipKeyGenerator(req);
+};
 
 export const saveAnswerLimiter = rateLimit({
   windowMs: 10_000, // 10s
