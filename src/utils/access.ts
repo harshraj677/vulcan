@@ -1,64 +1,118 @@
-import { mergePermissions } from "../middlewares/adminMiddleware.js";
 import { Types } from "mongoose";
 import type { IAdmin } from "../models/Admin.js";
-import type { IPod } from "../models/Pod.js";
+import { Pod, type IPod } from "../models/Pod.js";
 
 /**
- * Checks whether a requester (Admin or SuperAdmin) has access to a Pod.
- * Supports nested pod hierarchy - admins of parent pods have access to child pods.
- * @param requester - The account object (Admin)
- * @param pod - The Pod document
- * @returns boolean - true if access is granted, false otherwise
+ * A requester's effective role on a single pod.
+ * - `super`   — platform super admin (full control everywhere)
+ * - `owner`   — pod creator or legacy `managedBy` admin
+ * - `manager` — team member with write rights
+ * - `viewer`  — team member with read-only rights
  */
-export const hasPodAccess = (requester: IAdmin | any, pod: IPod): boolean => {
-  if (!requester || !requester._id || !pod || !pod.createdBy) {
-    console.warn("❌ hasPodAccess: Missing requester or pod.createdBy", {
-      requesterExists: !!requester,
-      requesterId: requester?._id,
-      podExists: !!pod,
-      createdBy: pod?.createdBy,
-    });
-    return false;
-  }
+export type PodRole = "super" | "owner" | "manager" | "viewer";
+
+const WRITE_ROLES: ReadonlySet<PodRole> = new Set<PodRole>([
+  "super",
+  "owner",
+  "manager",
+]);
+
+const toId = (value: any): string | null => {
+  if (!value) return null;
+  if (typeof value === "object" && value._id) return value._id.toString();
+  return String(value);
+};
+
+/**
+ * Resolves the requester's effective role on a pod, or null if they have no
+ * direct relationship to it. This is the single source of truth for pod
+ * authorization — `hasPodAccess` and `canWritePod` are derived from it so the
+ * rules can never drift apart.
+ *
+ * Note: this is a *direct* check (creator / managedBy / podAdmins). Inherited
+ * access through a parent pod is resolved by the async `hasPodAccessDeep`.
+ */
+export const getPodRole = (
+  requester: IAdmin | any,
+  pod: IPod | any
+): PodRole | null => {
+  if (!requester || !requester._id || !pod || !pod.createdBy) return null;
+
+  if (requester.isSuperAdmin) return "super";
 
   const requesterId = requester._id.toString();
-  const creatorId =
-    typeof pod.createdBy === "object"
-      ? (pod.createdBy._id as Types.ObjectId)?.toString()
-      : String(pod.createdBy);
 
-  console.log("🔍 Checking pod access:", {
-    requesterId,
-    creatorId,
-    isSuperAdmin: requester.isSuperAdmin,
-    podId: pod._id,
-    parentPodId: pod.parentPodId,
-  });
+  // Creator or legacy managing admin → owner.
+  if (toId(pod.createdBy) === requesterId) return "owner";
+  if (pod.managedBy && toId(pod.managedBy) === requesterId) return "owner";
 
-  // ✅ Super Admin override
-  if (requester.isSuperAdmin) {
-    console.log("✅ Super Admin override");
-    return true;
+  // Team member → their assigned role.
+  if (Array.isArray(pod.podAdmins)) {
+    const member = pod.podAdmins.find(
+      (pa: any) => pa?.adminId && pa.adminId.toString() === requesterId
+    );
+    if (member) return (member.role as PodRole) || "manager";
   }
 
-  // ✅ Pod Creator access
-  if (creatorId === requesterId) {
-    console.log("✅ Pod Creator match");
-    return true;
+  return null;
+};
+
+/**
+ * Read gate: true if the requester has *any* direct role on the pod.
+ * Signature preserved (sync boolean) for existing call sites.
+ */
+export const hasPodAccess = (
+  requester: IAdmin | any,
+  pod: IPod | any
+): boolean => getPodRole(requester, pod) !== null;
+
+/**
+ * Write gate: true only for roles allowed to mutate the pod (super / owner /
+ * manager). Viewers and non-members are rejected. Use this at the top of every
+ * mutating controller handler.
+ */
+export const canWritePod = (
+  requester: IAdmin | any,
+  pod: IPod | any
+): boolean => {
+  const role = getPodRole(requester, pod);
+  return role !== null && WRITE_ROLES.has(role);
+};
+
+/**
+ * Read gate with nested-pod inheritance: an admin of a parent pod inherits read
+ * access to its descendants. Walks up the `parentPodId` chain (bounded, with a
+ * visited set to defend against cycles). Use on single-pod read paths where
+ * inheritance matters (e.g. viewing a child pod / its hierarchy).
+ *
+ * Replaces the previous broken inline check
+ * (`requester._id === pod.parentPodId`), which compared an admin id to a pod id
+ * and was therefore always false.
+ */
+export const hasPodAccessDeep = async (
+  requester: IAdmin | any,
+  pod: IPod | any
+): Promise<boolean> => {
+  if (hasPodAccess(requester, pod)) return true;
+
+  const seen = new Set<string>([toId(pod._id) ?? ""]);
+  let parentId: any = pod.parentPodId;
+  let depth = 0;
+
+  while (parentId && depth < 20) {
+    const pid = parentId.toString();
+    if (seen.has(pid)) break;
+    seen.add(pid);
+
+    const parent = await Pod.findById(pid).select(
+      "createdBy managedBy podAdmins parentPodId"
+    );
+    if (!parent) break;
+    if (hasPodAccess(requester, parent)) return true;
+
+    parentId = (parent as any).parentPodId;
+    depth++;
   }
 
-  // ✅ Check if requester is the managing admin
-  if (pod.managedBy && requester._id.toString() === pod.managedBy.toString()) {
-    console.log("✅ Managing admin access");
-    return true;
-  }
-
-  // ✅ Check if requester is admin of parent pod (nested pod inheritance)
-  if (pod.parentPodId && requester._id === pod.parentPodId) {
-    console.log("✅ Admin of parent pod - inherited access");
-    return true;
-  }
-
-  console.warn("❌ Access denied by hasPodAccess");
   return false;
 };

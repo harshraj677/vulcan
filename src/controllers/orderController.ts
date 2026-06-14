@@ -5,6 +5,7 @@ import { Order } from "../models/Order.js";
 import { Cart } from "../models/Cart.js";
 import { Coupon } from "../models/Coupon.js";
 import { checkCouponValidityAndCalculateDiscount } from "../utils/couponHelper.js";
+import { fulfillOrderTestItems } from "../services/testEntitlement.service.js";
 
 let _razorpay: Razorpay | null = null;
 const getRazorpay = (): Razorpay => {
@@ -252,10 +253,21 @@ export const razorpayCallback = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: "Payment verification failed" });
     }
 
+    // Guard fulfilment against a retried callback: only run it the first
+    // time this order transitions into "completed".
+    const alreadyCompleted = order.status === "completed";
+
     order.status = "completed";
     order.razorpayPaymentId = razorpay_payment_id;
     order.razorpaySignature = razorpay_signature;
     await order.save();
+
+    // Grant any public tests in this order (mints buyer-scoped
+    // assignments). Idempotent per-test, but the order guard avoids the
+    // work entirely on a duplicate callback.
+    if (!alreadyCompleted) {
+      await fulfillOrderTestItems(order);
+    }
 
     // Increment coupon usage counters if a coupon was applied
     if (order.couponApplied) {

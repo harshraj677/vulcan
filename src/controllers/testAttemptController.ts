@@ -16,6 +16,7 @@ import { TestQuestionFlag } from "../models/TestQuestionFlag.js";
 import { emitTestEvent } from "../services/testLiveStream.service.js";
 import { finaliseAttempt } from "../services/autoSubmit.service.js";
 import { classifyHeartbeat } from "../services/proctoringValidator.service.js";
+import { activeSubscriptionForTier, highestActiveLevel } from "../services/subscriptionAccess.service.js";
 
 // All routes here are student-facing. `req.user._id` is the authenticated
 // student. Admin grading lives in testController.ts.
@@ -143,9 +144,58 @@ export const listAssignedTests = async (req: Request, res: Response): Promise<vo
         availableFrom: a.availableFrom,
         availableUntil: a.availableUntil,
         notes: a.notes,
+        accessVia: "assignment",
         myAttempts,
       };
     }).filter(Boolean);
+
+    // Append public tests covered by the user's active subscription, so a
+    // subscriber sees their whole accessible library — not just assigned
+    // or purchased tests. These have no window (always-on while subscribed)
+    // and unlimited attempts; we give them a wide-open window so the
+    // client's existing bucketing treats them as available with no change.
+    const level = await highestActiveLevel(userId);
+    if (level >= 1) {
+      const alreadyListed = new Set(tests.map((t: any) => t.id));
+      const covered = await Test.find({
+        visibility: "public",
+        status: "published",
+        subscriptionTier: { $gte: 1, $lte: level },
+      })
+        .select("title description durationSeconds totalQuestions totalMarks mode proctoringConfig maxAttemptsPerStudent resultVisibility sections instructions")
+        .lean();
+      const newOnes = covered.filter((t: any) => !alreadyListed.has(String(t._id)));
+
+      const subTestIds = newOnes.map((t: any) => t._id);
+      const subAttempts = subTestIds.length
+        ? await TestAttempt.find({ userId, testId: { $in: subTestIds } })
+            .select("testId status scoreSummary").lean()
+        : [];
+      const subAttemptMap = new Map<string, any[]>();
+      subAttempts.forEach((a) => {
+        const k = String(a.testId);
+        if (!subAttemptMap.has(k)) subAttemptMap.set(k, []);
+        subAttemptMap.get(k)!.push(a);
+      });
+
+      const FAR_FUTURE = new Date("2999-12-31T23:59:59.000Z");
+      for (const t of newOnes) {
+        const myAttempts = (subAttemptMap.get(String(t._id)) || []).map((x: any) => ({
+          attemptId: String(x._id),
+          status: clientStatus(x.status),
+          score: x.scoreSummary?.totalAwarded,
+        }));
+        tests.push({
+          ...toClientTestInfo(t, { maxAttemptsOverride: 0 }),
+          inviteId: `sub:${String(t._id)}`,
+          availableFrom: new Date(0),
+          availableUntil: FAR_FUTURE,
+          notes: "Included in your subscription",
+          accessVia: "subscription",
+          myAttempts,
+        } as any);
+      }
+    }
 
     res.status(200).json({ tests });
   } catch (error: any) {
@@ -163,22 +213,48 @@ export const getTestInfoForStudent = async (req: Request, res: Response): Promis
       res.status(404).json({ message: "Test not found" });
       return;
     }
-    // Best-effort: surface the assignment-specific attemptsAllowed if
-    // there's an active assignment for this user. Avoids the dashboard
-    // showing the test default when the assignment overrode it.
+    // When multiple assignments target this user we take the MOST
+    // PERMISSIVE cap + the latest window, so the pre-test page mirrors
+    // exactly what startAttempt will enforce. Without this, the student
+    // could see "Attempt 1 of 1" and still be allowed in (or vice
+    // versa) because the displayed cap came from a different assignment
+    // than the one the server actually picks at start time.
     const userId = getUserId(req);
-    let assignment: any = null;
+    let effectiveAssignment: any = null;
     if (userId) {
       const now = new Date();
-      assignment = await TestAssignment.findOne({
+      const activeForUser = await TestAssignment.find({
         testId,
         isActive: true,
         availableFrom: { $lte: now },
         availableUntil: { $gte: now },
         $or: [{ targetUserIds: userId }, { targetUserIds: { $size: 0 } }],
       }).lean();
+      if (activeForUser.length > 0) {
+        const testDefault = test.maxAttemptsPerStudent ?? 1;
+        const caps = activeForUser.map((a: any) =>
+          a.maxAttemptsOverride === null || a.maxAttemptsOverride === undefined
+            ? testDefault
+            : a.maxAttemptsOverride,
+        );
+        const effectiveCap = caps.some((c) => c === 0) ? 0 : Math.max(...caps);
+        // Synthesize an "effective" assignment so toClientTestInfo picks
+        // up the merged cap + the newest window. Keep modeOverride from
+        // the assignment whose cap won, when possible.
+        const winning = activeForUser.find((a: any) => {
+          const c = a.maxAttemptsOverride ?? testDefault;
+          return effectiveCap === 0 ? c === 0 : c === effectiveCap;
+        }) || activeForUser[0];
+        effectiveAssignment = { ...winning, maxAttemptsOverride: effectiveCap };
+      }
+      // No assignment but a subscription covers this public test → show
+      // it as unlimited attempts (the subscription policy).
+      if (!effectiveAssignment && test.visibility === "public" && (test.subscriptionTier ?? 0) >= 1) {
+        const sub = await activeSubscriptionForTier(userId, test.subscriptionTier);
+        if (sub) effectiveAssignment = { maxAttemptsOverride: 0 };
+      }
     }
-    res.status(200).json({ test: toClientTestInfo(test, assignment) });
+    res.status(200).json({ test: toClientTestInfo(test, effectiveAssignment) });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to fetch test info" });
   }
@@ -214,13 +290,29 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
           availableUntil: { $gte: now },
           $or: [{ targetUserIds: userId }, { targetUserIds: { $size: 0 } }],
         }).sort({ availableFrom: -1 });
-    if (!assignment || !assignment.isActive) {
-      res.status(404).json({ message: "No active assignment for this test" });
-      return;
-    }
-    if (assignment.availableFrom > now || assignment.availableUntil < now) {
-      res.status(403).json({ message: "Test not available right now" });
-      return;
+
+    // Two ways in: an active assignment (pod/purchase) OR an active
+    // subscription whose level covers this public test's tier. The
+    // subscription path is checked LIVE here — never pre-minted — so a
+    // lapse or downgrade blocks the next start immediately.
+    let accessVia: "assignment" | "subscription" = "assignment";
+    let subscription: any = null;
+
+    if (assignment && assignment.isActive) {
+      if (assignment.availableFrom > now || assignment.availableUntil < now) {
+        res.status(403).json({ message: "Test not available right now" });
+        return;
+      }
+    } else {
+      assignment = null;
+      if (test.visibility === "public" && (test.subscriptionTier ?? 0) >= 1) {
+        subscription = await activeSubscriptionForTier(userId, test.subscriptionTier);
+      }
+      if (!subscription) {
+        res.status(404).json({ message: "No active assignment for this test" });
+        return;
+      }
+      accessVia = "subscription";
     }
 
     // Resume existing in-progress attempt if there is one.
@@ -232,14 +324,44 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    // Enforce attempt cap.
-    const cap = assignment.maxAttemptsOverride ?? test.maxAttemptsPerStudent ?? 1;
+    // priorCount only counts attempts the student actually finished
+    // (submitted / auto_submitted / abandoned). In-progress and orphaned
+    // attempts don't burn the quota. Always needed for attemptNumber.
     const priorCount = await TestAttempt.countDocuments({
-      userId, testId, status: { $ne: "in_progress" },
+      userId, testId, status: { $in: ["submitted", "auto_submitted", "abandoned"] },
     });
-    if (cap > 0 && priorCount >= cap) {
-      res.status(403).json({ message: "Max attempts reached" });
-      return;
+
+    // Enforce attempt cap — ASSIGNMENT path only. Subscription access is
+    // unlimited while the plan is active (a locked product decision), so
+    // the cap check is skipped entirely for subscription starts.
+    //
+    // A single test can have multiple active assignments (admin re-runs,
+    // overlapping windows). Each may carry a different maxAttemptsOverride.
+    // The effective cap for this student is the MOST PERMISSIVE across
+    // all currently-active assignments — so an admin who raises the
+    // override on a fresh assignment grants the retake regardless of
+    // which other assignments still exist. 0 means unlimited; if ANY
+    // assignment is unlimited, the cap is unlimited.
+    if (accessVia === "assignment") {
+      const activeForUser = await TestAssignment.find({
+        testId,
+        isActive: true,
+        availableFrom: { $lte: now },
+        availableUntil: { $gte: now },
+        $or: [{ targetUserIds: userId }, { targetUserIds: { $size: 0 } }],
+      }).lean();
+      const testDefault = test.maxAttemptsPerStudent ?? 1;
+      const caps = activeForUser.map((a: any) =>
+        a.maxAttemptsOverride === null || a.maxAttemptsOverride === undefined
+          ? testDefault
+          : a.maxAttemptsOverride,
+      );
+      // 0 = unlimited wins; otherwise take max.
+      const cap = caps.some((c) => c === 0) ? 0 : (caps.length ? Math.max(...caps) : testDefault);
+      if (cap > 0 && priorCount >= cap) {
+        res.status(403).json({ message: `Max attempts reached (${priorCount}/${cap}). Ask your teacher to re-assign with a higher attempt cap.` });
+        return;
+      }
     }
 
     // Build deterministic question order. Seed = `${userId}:${testId}:${attemptNumber}`.
@@ -261,7 +383,7 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
         const sectionSeed = `${seed}:section:${sectionId}`;
         const picks = await resolveSectionPool({
           spec: sec.pool,
-          podId: assignment.podId,
+          podId: assignment?.podId ?? null,
           seed: sectionSeed,
         });
         // Pool picks share section-level marks defaults — we don't have
@@ -353,15 +475,17 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
       }),
     };
 
-    const mode = assignment.modeOverride || test.mode;
+    const mode = assignment?.modeOverride || test.mode;
     const startedAt = new Date();
     const expiresAt = new Date(startedAt.getTime() + test.durationSeconds * 1000);
 
     const attempt = await TestAttempt.create({
       testId,
-      assignmentId: assignment._id,
+      accessVia,
+      assignmentId: assignment?._id ?? null,
+      subscriptionId: subscription?._id ?? null,
       userId,
-      podId: assignment.podId,
+      podId: assignment?.podId ?? null,
       attemptNumber,
       mode,
       questionOrder: order,

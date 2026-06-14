@@ -3,6 +3,7 @@ import type { RequestHandler } from "express";
 
 import {
   createAdminUser,
+  updateAdminPermissions,
   getAllAdmins,
   createRole,
   loginAdmin,
@@ -68,6 +69,11 @@ router.get(
   "/",
   requirePermission("Team", "view") as RequestHandler,
   getAllAdmins as RequestHandler
+);
+router.patch(
+  "/:adminId/permissions",
+  requirePermission("Team", "edit") as RequestHandler,
+  updateAdminPermissions as unknown as RequestHandler
 );
 router.delete(
   "/:adminId",

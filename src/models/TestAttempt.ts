@@ -96,9 +96,14 @@ export interface IAttemptTestSnapshot {
 
 export interface ITestAttempt extends Document {
   testId: Types.ObjectId;
-  assignmentId: Types.ObjectId;
+  // How the student was allowed in. "assignment" = pod/purchase
+  // TestAssignment (assignmentId set). "subscription" = active plan
+  // covers the test's tier (subscriptionId set, no assignment/pod).
+  accessVia: "assignment" | "subscription";
+  assignmentId?: Types.ObjectId | null;
+  subscriptionId?: Types.ObjectId | null;
   userId: Types.ObjectId;
-  podId: Types.ObjectId; // denormalised for pod-scoped analytics
+  podId?: Types.ObjectId | null; // denormalised for pod-scoped analytics; null for subscription/public
   attemptNumber: number; // 1, 2, 3 ...
   mode: TestMode; // effective mode at start (test or assignment override)
   // Ordering snapshot — array of section/question ids in the order the
@@ -178,14 +183,23 @@ const scoreSummarySchema = new Schema<IScoreSummary>(
 const testAttemptSchema = new Schema<ITestAttempt>(
   {
     testId: { type: Schema.Types.ObjectId, ref: "Test", required: true, index: true },
+    accessVia: {
+      type: String,
+      enum: ["assignment", "subscription"],
+      default: "assignment",
+      index: true,
+    },
+    // Optional: assignment-based attempts set assignmentId+podId;
+    // subscription-based attempts set subscriptionId and leave both null.
     assignmentId: {
       type: Schema.Types.ObjectId,
       ref: "TestAssignment",
-      required: true,
+      default: null,
       index: true,
     },
+    subscriptionId: { type: Schema.Types.ObjectId, ref: "Subscription", default: null },
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    podId: { type: Schema.Types.ObjectId, ref: "Pod", required: true, index: true },
+    podId: { type: Schema.Types.ObjectId, ref: "Pod", default: null, index: true },
     attemptNumber: { type: Number, required: true, min: 1 },
     mode: { type: String, enum: TEST_MODES, required: true },
     questionOrder: {
