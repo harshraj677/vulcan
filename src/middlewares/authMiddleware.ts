@@ -118,6 +118,15 @@ export const protect = async (
       .select("-password");
 
     if (admin) {
+      // 🚫 Deactivated admins lose access immediately, even with a valid token.
+      if ((admin as any).isActive === false) {
+        return sendErrorResponse(
+          res,
+          403,
+          "This admin account has been deactivated."
+        );
+      }
+
       req.account = admin;
       req.role = admin.isSuperAdmin ? "super-admin" : "admin";
       req.isSuperAdmin = admin.isSuperAdmin;

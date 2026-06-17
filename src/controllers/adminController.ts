@@ -6,6 +6,8 @@ import { Admin, type IAdmin } from "../models/Admin.js";
 import { Role, type IRole } from "../models/Role.js";
 import { type IBlacklist, Blacklist } from "../models/Blacklist.js";
 import { Pod } from "../models/Pod.js";
+import { canWritePod } from "../utils/access.js";
+import { logPodActivity } from "../utils/podLogger.js";
 import { User } from "../models/User.js";
 import { Interview } from "../models/Interview.js";
 import { Coupon } from "../models/Coupon.js";
@@ -38,6 +40,10 @@ interface CreateAdminUserBody {
   canDeleteUser?: boolean;
   canCreateRoles?: boolean;
   isSuperAdmin?: boolean;
+  // Pods this admin should manage, with their pod-scoped role. The admin is
+  // added to each pod's team on creation — their permissions then apply only
+  // to these pods.
+  podAssignments?: { podId: string; role: "owner" | "manager" | "viewer" }[];
 }
 
 interface SetupPasswordBody {
@@ -99,6 +105,16 @@ export const loginAdmin = async (
     if (!admin) {
       console.log("❌ Admin not found for email:", email);
       res.status(404).json({ message: "Admin not found" });
+      return;
+    }
+
+    // 🚫 Deactivated accounts cannot log in (super admin is never deactivatable).
+    if (admin.isActive === false) {
+      console.warn("❌ Deactivated admin attempted login:", email);
+      res.status(403).json({
+        message:
+          "This admin account has been deactivated. Please contact the platform administrator.",
+      });
       return;
     }
 
@@ -369,6 +385,7 @@ export const createAdminUser = async (
       canDeleteUser,
       canCreateRoles,
       isSuperAdmin,
+      podAssignments,
     } = req.body;
 
     const creator = req.account as IAdmin | undefined;
@@ -389,11 +406,15 @@ export const createAdminUser = async (
       JSON.stringify(customPermissions, null, 2)
     );
 
-    // 🚫 Prevent non-superadmin from creating another superadmin
-    if (isSuperAdmin && !creator.isSuperAdmin) {
-      res
-        .status(403)
-        .json({ message: "Only Super Admins can create another Super Admin." });
+    // 🚫 Single super-admin policy: there is exactly one super admin — the
+    // platform owner (Vulcan, set via SUPER_ADMIN_EMAIL). No additional super
+    // admins can ever be created, regardless of who is asking. Everyone else
+    // gets scoped permissions instead.
+    if (isSuperAdmin) {
+      res.status(403).json({
+        message:
+          "Only one super admin exists (the platform owner). Additional super admins cannot be created — grant scoped permissions instead.",
+      });
       return;
     }
 
@@ -490,6 +511,33 @@ export const createAdminUser = async (
       return;
     }
 
+    // ✅ Validate pod assignments BEFORE creating the admin, so a bad
+    // assignment never leaves an orphaned account behind. The creator may
+    // only assign pods they themselves can write to (super admin: any pod).
+    const VALID_POD_ROLES = ["owner", "manager", "viewer"] as const;
+    let resolvedAssignments: { pod: any; role: (typeof VALID_POD_ROLES)[number] }[] = [];
+    if (Array.isArray(podAssignments) && podAssignments.length > 0) {
+      for (const a of podAssignments) {
+        if (!a?.podId || !mongoose.Types.ObjectId.isValid(a.podId)) {
+          res.status(400).json({ message: "Invalid pod id in assignments." });
+          return;
+        }
+        const role = VALID_POD_ROLES.includes(a.role as any) ? a.role : "manager";
+        const pod = await Pod.findById(a.podId);
+        if (!pod || pod.isDeleted) {
+          res.status(404).json({ message: `Pod ${a.podId} not found.` });
+          return;
+        }
+        if (!canWritePod(creator, pod)) {
+          res.status(403).json({
+            message: `You cannot assign admins to pod "${pod.name}".`,
+          });
+          return;
+        }
+        resolvedAssignments.push({ pod, role: role as (typeof VALID_POD_ROLES)[number] });
+      }
+    }
+
     // 🪙 Setup token for password creation link
     const setupToken = jwt.sign({ email }, process.env.JWT_SECRET as string, {
       expiresIn: "24h",
@@ -515,6 +563,29 @@ export const createAdminUser = async (
 
     await newAdmin.save();
 
+    // ✅ Add the new admin to each assigned pod's team. Already validated
+    // above; skip any pod where they're somehow already a member.
+    for (const { pod, role } of resolvedAssignments) {
+      const newAdminId = newAdmin._id as mongoose.Types.ObjectId;
+      const already = (pod.podAdmins || []).some(
+        (pa: any) => pa?.adminId && pa.adminId.toString() === newAdminId.toString()
+      );
+      if (already) continue;
+      pod.podAdmins = pod.podAdmins || [];
+      pod.podAdmins.push({
+        adminId: newAdmin._id as mongoose.Types.ObjectId,
+        role,
+        addedBy: creator._id as mongoose.Types.ObjectId,
+      } as any);
+      await pod.save();
+      await logPodActivity(
+        pod._id as mongoose.Types.ObjectId,
+        "admin_added",
+        `${newAdmin.name} added to pod team as ${role}.`,
+        creator._id as mongoose.Types.ObjectId
+      );
+    }
+
     // ✅ Send password setup email
     sendPasswordSetupEmail(name, email, setupToken);
 
@@ -528,6 +599,11 @@ export const createAdminUser = async (
         email: newAdmin.email,
         isSuperAdmin: newAdmin.isSuperAdmin,
         role: newAdmin.role,
+        assignedPods: resolvedAssignments.map((a) => ({
+          podId: a.pod._id,
+          name: a.pod.name,
+          role: a.role,
+        })),
       },
     });
   } catch (error) {
@@ -758,6 +834,84 @@ export const deleteAdmin = async (
     });
   } catch (error) {
     console.error("❌ Error deleting admin:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Activate / deactivate an admin account (reversible). A deactivated
+ *         admin keeps all data but cannot log in or act. The single super
+ *         admin can never be deactivated, and you can't deactivate yourself.
+ * @route  PATCH /api/admin/:adminId/active
+ * @access Private (super admin, or admin with Team:edit)
+ */
+export const toggleAdminActiveStatus = async (
+  req: Request<{ adminId: string }, {}, { reason?: string }>,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account as IAdmin | undefined;
+    const { adminId } = req.params;
+    const { reason } = req.body ?? {};
+
+    if (!requester) {
+      res.status(401).json({ message: "Unauthorized." });
+      return;
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(adminId)) {
+      res.status(400).json({ message: "Invalid admin ID format." });
+      return;
+    }
+
+    const target = await Admin.findById(adminId);
+    if (!target) {
+      res.status(404).json({ message: "Admin not found." });
+      return;
+    }
+
+    // 🚫 The super admin can never be deactivated.
+    if (target.isSuperAdmin) {
+      res.status(400).json({
+        message: "The super admin account cannot be deactivated.",
+      });
+      return;
+    }
+
+    // 🚫 Can't deactivate yourself.
+    if (requester._id && requester._id.toString() === adminId) {
+      res.status(400).json({
+        message: "You cannot deactivate your own account.",
+      });
+      return;
+    }
+
+    target.isActive = !(target.isActive ?? true);
+    target.deactivatedAt = target.isActive ? null : new Date();
+    target.deactivatedReason = target.isActive
+      ? null
+      : typeof reason === "string"
+      ? reason.trim().slice(0, 300)
+      : null;
+    await target.save();
+
+    console.log(
+      `✅ Admin '${target.email}' ${target.isActive ? "activated" : "deactivated"} by ${requester.email}`
+    );
+
+    res.status(200).json({
+      message: target.isActive ? "Admin activated." : "Admin deactivated.",
+      admin: {
+        id: target._id,
+        name: target.name,
+        email: target.email,
+        isActive: target.isActive,
+        deactivatedAt: target.deactivatedAt,
+        deactivatedReason: target.deactivatedReason,
+      },
+    });
+  } catch (error) {
+    console.error("❌ Error toggling admin active status:", error);
     res.status(500).json({ message: "Internal server error." });
   }
 };

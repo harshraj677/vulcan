@@ -12,6 +12,7 @@ import {
   getCurrentAdmin,
   refreshTokenAdmin,
   deleteAdmin,
+  toggleAdminActiveStatus,
   getAllUsers,
   deleteUser,
   createCoupon,
@@ -79,6 +80,13 @@ router.delete(
   "/:adminId",
   requirePermission("SuperAdmin", "delete") as RequestHandler,
   deleteAdmin as RequestHandler
+);
+
+// ✅ Activate / deactivate an admin account (reversible)
+router.patch(
+  "/:adminId/active",
+  requirePermission("Team", "edit") as RequestHandler,
+  toggleAdminActiveStatus as unknown as RequestHandler
 );
 
 // ✅ 6. Get All Users (Super Admin Only)
