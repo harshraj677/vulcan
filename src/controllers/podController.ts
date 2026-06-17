@@ -2726,6 +2726,55 @@ export const togglePodArchiveStatus = async (
 };
 
 /**
+ * @desc   Suspend / reactivate a pod (operational hold — e.g. non-payment or a
+ *         departed customer). Distinct from archive (organisational) and delete.
+ *         Reversible; preserves all data. Optional `reason` recorded on suspend.
+ * @route  PATCH /api/pods/:podId/active
+ * @access Groups:edit
+ */
+export const togglePodActiveStatus = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account;
+    const { podId } = req.params;
+    const { reason } = req.body ?? {};
+    const pod = await Pod.findById(podId);
+    if (!pod) {
+      res.status(404).json({ message: "Pod not found." });
+      return;
+    }
+    if (!canWritePod(requester, pod)) {
+      res.status(403).json({ message: "Access denied to this pod." });
+      return;
+    }
+
+    pod.isActive = !pod.isActive;
+    pod.suspendedAt = pod.isActive ? null : new Date();
+    pod.suspendReason = pod.isActive ? null : (typeof reason === "string" ? reason.trim().slice(0, 300) : null);
+    await pod.save();
+
+    await logPodActivity(
+      pod._id as mongoose.Types.ObjectId,
+      pod.isActive ? "activate" : "suspend",
+      pod.isActive
+        ? `Pod "${pod.name}" reactivated.`
+        : `Pod "${pod.name}" suspended${pod.suspendReason ? ` — ${pod.suspendReason}` : ""}.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    res.status(200).json({
+      message: pod.isActive ? "Pod reactivated." : "Pod suspended.",
+      pod,
+    });
+  } catch (error) {
+    console.error("❌ Error toggling pod active status:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
  * @desc   Clone a pod's STRUCTURE (type, contact, tags) — not its users
  *         or licenses. Useful for spinning up a sibling cohort.
  * @route  POST /api/pods/:podId/clone

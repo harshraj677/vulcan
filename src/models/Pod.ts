@@ -46,6 +46,12 @@ export interface IPod extends Document {
   deletedAt?: Date | null;
   isArchived: boolean;
   archivedAt?: Date | null;
+  // Operational suspension — distinct from archive/delete. Used to pause a pod
+  // (e.g. non-payment, customer left) so members lose access without removing
+  // any data. Reversible. Defaults to active.
+  isActive: boolean;
+  suspendedAt?: Date | null;
+  suspendReason?: string | null;
   tags?: string[];
   assignedTests?: Types.ObjectId[];
   assignedCourses?: Types.ObjectId[];
@@ -118,6 +124,10 @@ const podSchema = new Schema<IPod>(
     deletedAt: { type: Date, default: null },
     isArchived: { type: Boolean, default: false },
     archivedAt: { type: Date, default: null },
+    // Operational suspension (non-payment / departed customer). Reversible.
+    isActive: { type: Boolean, default: true, index: true },
+    suspendedAt: { type: Date, default: null },
+    suspendReason: { type: String, default: null },
     tags: { type: [String], default: [] },
     assignedTests: [{ type: Schema.Types.ObjectId, ref: "Test" }],
     assignedCourses: [{ type: Schema.Types.ObjectId, ref: "Course" }],

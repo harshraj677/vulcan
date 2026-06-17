@@ -21,6 +21,7 @@ import {
   updatePod,
   exportPodUsersToExcel,
   togglePodArchiveStatus,
+  togglePodActiveStatus,
   clonePod,
   movePod,
   getPodAdmins,
@@ -207,6 +208,13 @@ router.patch(
   "/:podId/archive",
   requirePermission("Groups", "edit") as RequestHandler,
   togglePodArchiveStatus as RequestHandler
+);
+
+// ✅ Suspend / Reactivate (operational hold — non-payment / departed customer)
+router.patch(
+  "/:podId/active",
+  requirePermission("Groups", "edit") as RequestHandler,
+  togglePodActiveStatus as RequestHandler
 );
 
 // ✅ Clone Pod

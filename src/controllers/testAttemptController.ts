@@ -96,9 +96,13 @@ export const listAssignedTests = async (req: Request, res: Response): Promise<vo
     // Pod membership lives on the Pod side via invitedUsers[].userId
     // (User model has no `pods` array), so derive it here rather than
     // trusting a non-existent field on req.user.
+    // Suspended pods (isActive === false) are excluded so a non-paying /
+    // departed customer's members immediately lose access to pod-assigned
+    // tests. Older pods predate the field, so treat missing as active.
     const memberPods = await Pod.find({
       "invitedUsers.userId": userId,
       isDeleted: false,
+      isActive: { $ne: false },
     }).select("_id").lean();
     const userPodIds = memberPods.map((p) => p._id);
     const assignments = await TestAssignment.find({
