@@ -544,9 +544,23 @@ export const getAttemptQuestions = async (req: Request, res: Response): Promise<
       res.status(403).json({ message: "Not your attempt" });
       return;
     }
-    if (await isPodSuspended(attempt.podId)) {
-      res.status(403).json({ message: POD_SUSPENDED_MESSAGE });
-      return;
+    // NOTE: no pod-suspension block here. Suspension stops NEW access
+    // (listAssignedTests + startAttempt), but a student who legitimately
+    // started before the pod was suspended is given grace to finish their
+    // in-progress attempt rather than losing in-flight work.
+
+    // Safety net: if the timer has expired but the attempt is still
+    // in_progress (e.g. the auto-submit worker is down or behind), finalise
+    // it lazily here so it can never be orphaned in_progress forever.
+    if (
+      attempt.status === "in_progress" &&
+      new Date() > new Date(attempt.expiresAt)
+    ) {
+      await finaliseAttempt({ attemptId: String(attempt._id), reason: "auto" }).catch(
+        (e) => console.error("[lazy-finalise] questions path:", e?.message || e)
+      );
+      const refreshed = await TestAttempt.findById(attemptId);
+      if (refreshed) Object.assign(attempt, refreshed.toObject());
     }
 
     // Read from the immutable snapshot, not the live Test doc. This is
@@ -655,10 +669,9 @@ export const saveAnswer = async (req: Request, res: Response): Promise<void> => 
       res.status(403).json({ message: "Not your attempt" });
       return;
     }
-    if (await isPodSuspended(attempt.podId)) {
-      res.status(403).json({ message: POD_SUSPENDED_MESSAGE });
-      return;
-    }
+    // No pod-suspension block: an already-in-progress attempt gets grace to
+    // finish (suspension stops new starts + the assigned list, not in-flight
+    // work). See getAttemptQuestions for the rationale.
     if (attempt.status !== "in_progress") {
       res.status(409).json({ message: "Attempt already submitted" });
       return;
@@ -886,10 +899,22 @@ export const getAttemptResults = async (req: Request, res: Response): Promise<vo
       res.status(403).json({ message: "Not your attempt" });
       return;
     }
-    const test = await Test.findById(attempt.testId).lean();
+    // Prefer the live test, but fall back to the attempt's immutable snapshot
+    // if the test was deleted after submission — the student's results must
+    // still render (the data lives in the attempt). Snapshot sections use
+    // `sectionId`; remap to `_id` so the rest of this handler is unchanged.
+    let test: any = await Test.findById(attempt.testId).lean();
     if (!test) {
-      res.status(404).json({ message: "Test not found" });
-      return;
+      const snap = (attempt as any).testSnapshot;
+      if (!snap) {
+        res.status(404).json({ message: "Test not found" });
+        return;
+      }
+      test = {
+        title: snap.title,
+        resultVisibility: snap.resultVisibility,
+        sections: (snap.sections || []).map((s: any) => ({ _id: s.sectionId, title: s.title })),
+      };
     }
     const visibility = test.resultVisibility || "immediate";
     const now = new Date();

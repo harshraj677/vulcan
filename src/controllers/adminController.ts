@@ -968,8 +968,25 @@ export const toggleAdminActiveStatus = async (
       `✅ Admin '${target.email}' ${target.isActive ? "activated" : "deactivated"} by ${requester.email}`
     );
 
+    // When deactivating, warn if this admin solely manages pods (managedBy):
+    // those pods would have no day-to-day manager (only the super admin) until
+    // ownership is transferred. Surface them so the super admin can reassign.
+    let orphanedPods: { id: string; name: string }[] = [];
+    if (!target.isActive) {
+      const managed = await Pod.find({ managedBy: target._id, isDeleted: false })
+        .select("_id name")
+        .lean();
+      orphanedPods = managed.map((p) => ({ id: String(p._id), name: p.name }));
+    }
+
     res.status(200).json({
       message: target.isActive ? "Admin activated." : "Admin deactivated.",
+      ...(orphanedPods.length
+        ? {
+            warning: `This admin manages ${orphanedPods.length} pod(s) that now have no active manager. Transfer ownership to keep them maintainable.`,
+            managedPods: orphanedPods,
+          }
+        : {}),
       admin: {
         id: target._id,
         name: target.name,

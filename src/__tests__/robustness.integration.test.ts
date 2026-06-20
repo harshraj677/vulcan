@@ -17,8 +17,21 @@ import {
   bulkDeleteTests,
 } from "../controllers/testController.js";
 import { deleteQuestion } from "../controllers/questionController.js";
+import {
+  startAttempt,
+  getAttemptQuestions,
+  getAttemptResults,
+} from "../controllers/testAttemptController.js";
 import { writablePodIdsFor, isPodSuspended } from "../utils/access.js";
-import { makeAdmin, makePod, makeQuestion, makeTest } from "./helpers.js";
+import {
+  makeAdmin,
+  makePod,
+  makeQuestion,
+  makeTest,
+  makeUser,
+  makeAssignment,
+  startAttemptDirect,
+} from "./helpers.js";
 
 let replset: MongoMemoryReplSet | null = null;
 
@@ -244,5 +257,98 @@ describe("access helpers", () => {
     await parent.save();
     expect(await isPodSuspended(parent._id)).toBe(true);
     expect(await isPodSuspended(child._id)).toBe(true); // inherits from suspended parent
+  });
+});
+
+// Shared fixture: a published 1-question test + assignment + a member user.
+async function scenario() {
+  const adminId = await makeAdmin();
+  const user = await makeUser();
+  const pod = await makePod({ createdBy: adminId, userIds: [user._id as any] });
+  const q = await makeQuestion({
+    type: "MCQ", defaultMark: 1, createdBy: adminId,
+    payload: { options: [{ text: "a", isCorrect: true }, { text: "b", isCorrect: false }] },
+  });
+  const test = await makeTest({
+    podId: pod._id as any, createdBy: adminId, status: "published",
+    sections: [{ questions: [{ questionId: q._id as any, marks: 1 }] }],
+  });
+  const assignment = await makeAssignment({
+    testId: test._id as any, podId: pod._id as any, createdBy: adminId,
+  });
+  return { adminId, user, pod, q, test, assignment };
+}
+
+describe("suspension grace (in-flight attempts)", () => {
+  it("blocks a NEW start but lets an already-in-progress attempt resume", async () => {
+    const { user, pod, test, assignment } = await scenario();
+    const attempt = await startAttemptDirect({ test, user, assignment });
+
+    // Suspend the pod after the attempt is already running.
+    (pod as any).isActive = false;
+    await pod.save();
+
+    // New start → blocked.
+    const start = mockRes();
+    await startAttempt(
+      mockReq({ params: { testId: String(test._id) }, account: { _id: user._id } }),
+      start.res
+    );
+    expect(start.state.statusCode).toBe(403);
+
+    // Resume of the in-flight attempt → allowed (grace).
+    const resume = mockRes();
+    await getAttemptQuestions(
+      mockReq({ params: { attemptId: String(attempt._id) }, account: { _id: user._id } }),
+      resume.res
+    );
+    expect(resume.state.statusCode).toBe(200);
+    expect(resume.state.body.questions.length).toBe(1);
+  });
+});
+
+describe("lazy auto-finalise safety net", () => {
+  it("finalises an expired in-progress attempt on the next questions fetch", async () => {
+    const { user, test, assignment } = await scenario();
+    // Already expired (negative remaining time) — simulates a down worker.
+    const attempt = await startAttemptDirect({ test, user, assignment, expiresInSeconds: -10 });
+    expect(attempt.status).toBe("in_progress");
+
+    const r = mockRes();
+    await getAttemptQuestions(
+      mockReq({ params: { attemptId: String(attempt._id) }, account: { _id: user._id } }),
+      r.res
+    );
+    expect(r.state.statusCode).toBe(200);
+
+    const after = await TestAttempt.findById(attempt._id).lean();
+    expect(after?.status).not.toBe("in_progress"); // auto-finalised
+  });
+});
+
+describe("results survive test deletion", () => {
+  it("renders results from the snapshot after the test is deleted", async () => {
+    const { adminId, user, test, assignment } = await scenario();
+    const attempt = await startAttemptDirect({ test, user, assignment });
+    attempt.status = "submitted";
+    (attempt as any).submittedAt = new Date();
+    await attempt.save();
+
+    // Delete the test.
+    const del = mockRes();
+    await deleteTest(
+      mockReq({ params: { id: String(test._id) }, account: { _id: adminId } }),
+      del.res
+    );
+    expect(del.state.statusCode).toBe(200);
+
+    // Results still render (title from snapshot), not a 404.
+    const r = mockRes();
+    await getAttemptResults(
+      mockReq({ params: { attemptId: String(attempt._id) }, account: { _id: user._id } }),
+      r.res
+    );
+    expect(r.state.statusCode).toBe(200);
+    expect(r.state.body.results.testTitle).toBe(test.title);
   });
 });

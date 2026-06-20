@@ -47,6 +47,21 @@ export const startAttemptLimiter = rateLimit({
   message: { message: "Too many start requests — try again later" },
 });
 
+// GLOBAL admission control for the start path. The per-user limiter does
+// nothing against a thundering herd (300 distinct students starting at 9:00).
+// This single shared bucket caps total starts/sec across everyone so a burst
+// degrades to "please retry" instead of exhausting the DB connection pool.
+// Tune via START_GLOBAL_LIMIT (per 10s window). 0 disables it.
+const GLOBAL_START_LIMIT = parseInt(process.env.START_GLOBAL_LIMIT || "120", 10);
+export const globalStartLimiter = rateLimit({
+  windowMs: 10_000,
+  limit: GLOBAL_START_LIMIT > 0 ? GLOBAL_START_LIMIT : Number.MAX_SAFE_INTEGER,
+  keyGenerator: () => "global-start", // one shared bucket for everyone
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "The test is starting for many students at once — please retry in a few seconds." },
+});
+
 // Admin endpoints get a generous default; mostly there to catch a
 // looping script in development.
 export const adminWriteLimiter = rateLimit({
