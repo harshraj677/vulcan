@@ -104,6 +104,10 @@ export interface ITestAttempt extends Document {
   subscriptionId?: Types.ObjectId | null;
   userId: Types.ObjectId;
   podId?: Types.ObjectId | null; // denormalised for pod-scoped analytics; null for subscription/public
+  // Soft-delete (cascaded when the parent test is trashed). deletionId groups
+  // a cascade so it can be restored/purged together with the test.
+  deletedAt?: Date | null;
+  deletionId?: string | null;
   attemptNumber: number; // 1, 2, 3 ...
   mode: TestMode; // effective mode at start (test or assignment override)
   // Ordering snapshot — array of section/question ids in the order the
@@ -200,6 +204,8 @@ const testAttemptSchema = new Schema<ITestAttempt>(
     subscriptionId: { type: Schema.Types.ObjectId, ref: "Subscription", default: null },
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     podId: { type: Schema.Types.ObjectId, ref: "Pod", default: null, index: true },
+    deletedAt: { type: Date, default: null, index: true },
+    deletionId: { type: String, default: null },
     attemptNumber: { type: Number, required: true, min: 1 },
     mode: { type: String, enum: TEST_MODES, required: true },
     questionOrder: {

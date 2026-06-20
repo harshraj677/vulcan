@@ -80,6 +80,36 @@ export const canWritePod = (
 };
 
 /**
+ * The set of pod ids a requester may WRITE to (owner/manager/creator/legacy
+ * managedBy), for scoping bulk operations. Returns `null` for a super admin
+ * (meaning "no restriction — all pods"). Use as:
+ *   const writable = await writablePodIdsFor(req.account);
+ *   const scope = writable === null ? {} : { podId: { $in: writable } };
+ */
+export const writablePodIdsFor = async (
+  requester: IAdmin | any
+): Promise<string[] | null> => {
+  if (!requester || !requester._id) return [];
+  if (requester.isSuperAdmin) return null;
+  const id = requester._id;
+  const pods = await Pod.find({
+    isDeleted: false,
+    $or: [
+      { createdBy: id },
+      { managedBy: id },
+      {
+        podAdmins: {
+          $elemMatch: { adminId: id, role: { $in: ["owner", "manager"] } },
+        },
+      },
+    ],
+  })
+    .select("_id")
+    .lean();
+  return pods.map((p) => String(p._id));
+};
+
+/**
  * True if a pod is operationally suspended (isActive === false). A null/absent
  * podId means the access isn't pod-scoped (public/subscription test) and is
  * therefore never pod-suspended. Walks up the parent chain: suspending a parent

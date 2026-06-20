@@ -39,6 +39,8 @@ export interface ITestResponse extends Document {
   // Cached so analytics jobs don't need to fetch the Question doc.
   questionType: string;
   savedAt: Date;
+  deletedAt?: Date | null;
+  deletionId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -62,6 +64,8 @@ const testResponseSchema = new Schema<ITestResponse>(
     graderId: { type: Schema.Types.ObjectId, ref: "Admin", default: null },
     questionType: { type: String, required: true },
     savedAt: { type: Date, default: Date.now },
+    deletedAt: { type: Date, default: null, index: true },
+    deletionId: { type: String, default: null },
   },
   { timestamps: true }
 );

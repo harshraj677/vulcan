@@ -2,6 +2,9 @@ import type { Request, Response } from "express";
 import { Question } from "../models/Question.js";
 import { QuestionFolder } from "../models/QuestionFolder.js";
 import { QuestionVersion } from "../models/QuestionVersion.js";
+import { Test } from "../models/Test.js";
+import { TestAttempt } from "../models/TestAttempt.js";
+import { TestResponse } from "../models/TestResponse.js";
 import { validatePayload, validateCaseStudyMarksCap } from "../services/question.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
 import { generateExplanation } from "../services/geminiExplain.service.js";
@@ -384,6 +387,44 @@ export const deleteQuestion = async (
       res.status(400).json({ message: "Question id is required" });
       return;
     }
+
+    // 🔒 Referential integrity: don't silently orphan a question that a live
+    // test or an in-progress attempt depends on. Pass force=true to override.
+    const force = req.body?.force === true || req.query?.force === "true";
+    if (!force) {
+      const usedInTests = await Test.countDocuments({
+        deletedAt: null,
+        status: { $in: ["published", "ready"] },
+        "sections.questions.questionId": id,
+      });
+      const inLiveAttempts = await TestResponse.countDocuments({
+        questionId: id,
+        deletedAt: null,
+      }).then(async (cnt) =>
+        cnt === 0
+          ? 0
+          : TestResponse.countDocuments({
+              questionId: id,
+              deletedAt: null,
+              attemptId: {
+                $in: (
+                  await TestAttempt.find({ status: "in_progress", deletedAt: null })
+                    .select("_id")
+                    .lean()
+                ).map((a) => a._id),
+              },
+            })
+      );
+      if (usedInTests > 0 || inLiveAttempts > 0) {
+        res.status(409).json({
+          message: `Cannot delete: this question is used in ${usedInTests} live test(s)${inLiveAttempts ? ` and ${inLiveAttempts} in-progress attempt(s)` : ""}. Remove it from those tests first, or pass force=true.`,
+          usedInTests,
+          inLiveAttempts,
+        });
+        return;
+      }
+    }
+
     const result = await softDeleteQuestion(id, {
       tenantId: (req.account as any)?.tenantId || "default",
       actorId: req.account?._id as any,

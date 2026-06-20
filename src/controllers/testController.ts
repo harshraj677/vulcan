@@ -15,6 +15,29 @@ import { recordTestAudit } from "../services/testAudit.service.js";
 import { subscribeToTest } from "../services/testLiveStream.service.js";
 import { renderReportCardPDF } from "../services/reportCardPdf.service.js";
 import { gradeFreeResponse, type GradeResult as AiGradeResult } from "../services/geminiGrade.service.js";
+import { writablePodIdsFor } from "../utils/access.js";
+
+/**
+ * Validates a test is safe to publish/make-ready: it must have at least one
+ * section, and every pool section must have folders to draw from and a
+ * positive count. Returns an error string, or null if publishable.
+ */
+const testPublishError = (test: any): string | null => {
+  const sections = test?.sections || [];
+  if (sections.length === 0) return "Cannot publish a test with no sections.";
+  for (const sec of sections) {
+    const pool = sec?.pool;
+    if (pool && (pool.count ?? 0) > 0) {
+      const folders = pool.folderIds || pool.folders || [];
+      if (!folders.length) {
+        return `Pool section "${sec.title || "untitled"}" has no folders to draw questions from.`;
+      }
+    } else if (!sec?.questions || sec.questions.length === 0) {
+      return `Section "${sec?.title || "untitled"}" has no questions.`;
+    }
+  }
+  return null;
+};
 
 // ==================== TEST FOLDERS ====================
 
@@ -208,6 +231,15 @@ export const createTest = async (req: Request, res: Response): Promise<void> => 
       res.status(400).json({ message: "durationSeconds must be at least 60" });
       return;
     }
+    // Don't allow creating directly in a live state with an empty/unsatisfiable
+    // structure.
+    if (status === "published" || status === "ready") {
+      const err = testPublishError({ sections: sections || [] });
+      if (err) {
+        res.status(400).json({ message: err });
+        return;
+      }
+    }
 
     const test = await Test.create({
       podId: isPublic ? null : podId,
@@ -374,6 +406,19 @@ export const updateTest = async (req: Request, res: Response): Promise<void> => 
       $set.totalMarks = marks;
     }
 
+    // Block transitioning to a live state with an empty/unsatisfiable test.
+    // Use the incoming sections if provided, otherwise the stored ones.
+    if ($set.status === "published" || $set.status === "ready") {
+      const effectiveSections = Array.isArray($set.sections)
+        ? $set.sections
+        : (await Test.findById(id).select("sections").lean())?.sections || [];
+      const err = testPublishError({ sections: effectiveSections });
+      if (err) {
+        res.status(400).json({ message: err });
+        return;
+      }
+    }
+
     // Single atomic update — filter by (_id, __v) when version is
     // supplied so a stale write fails the filter and returns null
     // instead of overwriting newer data. $inc on __v keeps subsequent
@@ -418,12 +463,29 @@ export const deleteTest = async (req: Request, res: Response): Promise<void> => 
       return;
     }
     const deletionId = new mongoose.Types.ObjectId().toString();
-    test.deletedAt = new Date();
+    const now = new Date();
+    test.deletedAt = now;
     test.deletedBy = (req as any).account?._id;
     test.deletionId = deletionId;
     test.deletionReason = reason || null;
     test.purgeAfter = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     await test.save();
+
+    // Cascade soft-delete to this test's attempts + responses.
+    const attempts = await TestAttempt.find({ testId: id, deletedAt: null })
+      .select("_id")
+      .lean();
+    const attemptIds = attempts.map((a) => a._id);
+    if (attemptIds.length) {
+      await TestAttempt.updateMany(
+        { _id: { $in: attemptIds } },
+        { $set: { deletedAt: now, deletionId } }
+      );
+      await TestResponse.updateMany(
+        { attemptId: { $in: attemptIds }, deletedAt: null },
+        { $set: { deletedAt: now, deletionId } }
+      );
+    }
     res.status(200).json({ message: "Test moved to trash", deletionId });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to delete test" });
@@ -1068,8 +1130,11 @@ export const aiGradeResponseHandler = async (req: Request, res: Response): Promi
 export const bulkMoveTests = async (req: Request, res: Response): Promise<void> => {
   try {
     const { testIds, folderId } = req.body;
+    // 🔒 Only act on tests in pods the requester can write to (super = all).
+    const writable = await writablePodIdsFor((req as any).account);
+    const scope = writable === null ? {} : { podId: { $in: writable } };
     const result = await Test.updateMany(
-      { _id: { $in: testIds } },
+      { _id: { $in: testIds }, deletedAt: null, ...scope },
       { $set: { folderId: folderId || null } }
     );
     recordTestAudit({
@@ -1090,11 +1155,15 @@ export const bulkDeleteTests = async (req: Request, res: Response): Promise<void
     const { testIds, reason } = req.body;
     const deletionId = new mongoose.Types.ObjectId().toString();
     const purgeAfter = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    // 🔒 Scope to writable pods (super = all).
+    const writable = await writablePodIdsFor((req as any).account);
+    const scope = writable === null ? {} : { podId: { $in: writable } };
+    const now = new Date();
     const result = await Test.updateMany(
-      { _id: { $in: testIds }, deletedAt: null },
+      { _id: { $in: testIds }, deletedAt: null, ...scope },
       {
         $set: {
-          deletedAt: new Date(),
+          deletedAt: now,
           deletedBy: (req as any).account?._id,
           deletionId,
           purgeAfter,
@@ -1102,6 +1171,29 @@ export const bulkDeleteTests = async (req: Request, res: Response): Promise<void
         },
       }
     );
+
+    // Cascade the soft-delete to attempts + responses of the deleted tests so
+    // no orphaned attempt records remain queryable.
+    const deletedTestIds = (
+      await Test.find({ deletionId }).select("_id").lean()
+    ).map((t) => t._id);
+    if (deletedTestIds.length) {
+      const attempts = await TestAttempt.find({ testId: { $in: deletedTestIds }, deletedAt: null })
+        .select("_id")
+        .lean();
+      const attemptIds = attempts.map((a) => a._id);
+      await TestAttempt.updateMany(
+        { _id: { $in: attemptIds } },
+        { $set: { deletedAt: now, deletionId } }
+      );
+      if (attemptIds.length) {
+        await TestResponse.updateMany(
+          { attemptId: { $in: attemptIds }, deletedAt: null },
+          { $set: { deletedAt: now, deletionId } }
+        );
+      }
+    }
+
     recordTestAudit({
       req,
       action: "bulk.delete",
@@ -1118,18 +1210,35 @@ export const bulkDeleteTests = async (req: Request, res: Response): Promise<void
 export const bulkChangeStatus = async (req: Request, res: Response): Promise<void> => {
   try {
     const { testIds, status } = req.body;
-    const result = await Test.updateMany(
-      { _id: { $in: testIds } },
-      { $set: { status } }
-    );
+    // 🔒 Scope to writable pods (super = all).
+    const writable = await writablePodIdsFor((req as any).account);
+    const scope = writable === null ? {} : { podId: { $in: writable } };
+    const baseFilter = { _id: { $in: testIds }, deletedAt: null, ...scope };
+
+    // When publishing/readying in bulk, skip any test that isn't publishable
+    // (no sections / unsatisfiable pool) so a blank test never goes live.
+    let eligibleFilter: Record<string, any> = baseFilter;
+    const skipped: { id: string; reason: string }[] = [];
+    if (status === "published" || status === "ready") {
+      const candidates = await Test.find(baseFilter).lean();
+      const okIds: any[] = [];
+      for (const t of candidates) {
+        const err = testPublishError(t);
+        if (err) skipped.push({ id: String(t._id), reason: err });
+        else okIds.push(t._id);
+      }
+      eligibleFilter = { _id: { $in: okIds } };
+    }
+
+    const result = await Test.updateMany(eligibleFilter, { $set: { status } });
     recordTestAudit({
       req,
       action: "bulk.status",
       entityType: "test",
       entityId: "bulk",
-      metadata: { count: result.modifiedCount, status },
+      metadata: { count: result.modifiedCount, status, skipped: skipped.length },
     });
-    res.status(200).json({ updated: result.modifiedCount });
+    res.status(200).json({ updated: result.modifiedCount, skipped });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Bulk status change failed" });
   }
