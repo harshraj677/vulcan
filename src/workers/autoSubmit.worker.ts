@@ -28,6 +28,7 @@ export async function runOneSweep(): Promise<{ scanned: number; submitted: numbe
     const expired = await TestAttempt.find({
       status: "in_progress",
       expiresAt: { $lte: cutoff },
+      deletedAt: null, // don't resurrect attempts whose test was trashed
     })
       .select("_id testId")
       .limit(100) // cap per sweep so a backlog doesn't block the loop

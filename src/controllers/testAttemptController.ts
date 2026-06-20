@@ -687,21 +687,38 @@ export const saveAnswer = async (req: Request, res: Response): Promise<void> => 
       }
     }
 
-    const r = await TestResponse.findOneAndUpdate(
-      { attemptId, questionId },
-      {
-        $set: {
-          answer,
-          isFlagged: !!flaggedField,
-          savedAt: new Date(),
-          testId: attempt.testId,
-          userId: attempt.userId,
-          sectionId,
-          questionType: (q as any).type,
-        },
+    const update = {
+      $set: {
+        answer,
+        isFlagged: !!flaggedField,
+        savedAt: new Date(),
+        testId: attempt.testId,
+        userId: attempt.userId,
+        sectionId,
+        questionType: (q as any).type,
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+    };
+    // Two rapid first-saves of the same question can both miss the doc and
+    // race to insert against the unique (attemptId, questionId) index. The
+    // loser gets E11000 — retry once, which now finds the row and updates it.
+    let r;
+    try {
+      r = await TestResponse.findOneAndUpdate({ attemptId, questionId }, update, {
+        upsert: true,
+        new: true,
+        setDefaultsOnInsert: true,
+      });
+    } catch (e: any) {
+      if (e?.code === 11000) {
+        r = await TestResponse.findOneAndUpdate({ attemptId, questionId }, update, {
+          upsert: true,
+          new: true,
+          setDefaultsOnInsert: true,
+        });
+      } else {
+        throw e;
+      }
+    }
 
     // Live-monitor signal — admins watching this test see autosaves
     // in real time. Fire-and-forget; never block the save path on it.
