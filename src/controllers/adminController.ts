@@ -6,7 +6,7 @@ import { Admin, type IAdmin } from "../models/Admin.js";
 import { Role, type IRole } from "../models/Role.js";
 import { type IBlacklist, Blacklist } from "../models/Blacklist.js";
 import { Pod } from "../models/Pod.js";
-import { canWritePod } from "../utils/access.js";
+import { canWritePod, resolveAdminPodId } from "../utils/access.js";
 import { logPodActivity } from "../utils/podLogger.js";
 import { logAdminActivity } from "../utils/adminLogger.js";
 import { User } from "../models/User.js";
@@ -119,12 +119,10 @@ export const loginAdmin = async (
       return;
     }
 
-    // Look up the pod managed by this admin
-    const managedPod = await Pod.findOne({
-      managedBy: admin._id,
-      isDeleted: false
-    });
-    console.log(admin);
+    // Resolve this admin's home pod from ANY relationship (managedBy, the
+    // podAdmins[] team, or createdBy) — not just managedBy, so admins assigned
+    // via pod-assignment land on their pod instead of "No Pod Assigned".
+    const homePodId = await resolveAdminPodId(admin._id);
 
     if (!password) {
       console.warn("⚠️ No password provided in request body");
@@ -211,7 +209,7 @@ export const loginAdmin = async (
         email: admin.email,
         isSuperAdmin: admin.isSuperAdmin,
         role: (admin.role as any)?.name || null,
-        podId: managedPod?._id || null,
+        podId: homePodId,
       },
     });
   } catch (error) {
@@ -1220,11 +1218,8 @@ export const getCurrentAdmin = async (
       return;
     }
 
-    // Look up the pod managed by this admin
-    const managedPod = await Pod.findOne({
-      managedBy: admin._id,
-      isDeleted: false
-    });
+    // Resolve home pod from any relationship (managedBy / podAdmins / createdBy).
+    const homePodId = await resolveAdminPodId(admin._id);
 
     res.status(200).json({
       id: admin._id,
@@ -1232,7 +1227,7 @@ export const getCurrentAdmin = async (
       email: admin.email,
       role: admin.role,
       isSuperAdmin: admin.isSuperAdmin,
-      podId: managedPod?._id || null, // Include podId here
+      podId: homePodId, // Include podId here
       rolePermissions: admin.rolePermissions,
       customPermissions: admin.customPermissions,
       extraPermissions: admin.extraPermissions,

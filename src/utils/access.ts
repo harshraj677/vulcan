@@ -80,6 +80,28 @@ export const canWritePod = (
 };
 
 /**
+ * The single "home" pod for an admin, for the admin dashboard. Resolves from
+ * any relationship — legacy managedBy, the new podAdmins[] team membership, or
+ * createdBy — not just managedBy (which missed admins assigned via
+ * podAssignments). Returns the most-recently-updated match, or null.
+ */
+export const resolveAdminPodId = async (adminId: any): Promise<string | null> => {
+  if (!adminId) return null;
+  const pod = await Pod.findOne({
+    isDeleted: false,
+    $or: [
+      { managedBy: adminId },
+      { podAdmins: { $elemMatch: { adminId } } },
+      { createdBy: adminId },
+    ],
+  })
+    .select("_id")
+    .sort({ updatedAt: -1 })
+    .lean();
+  return pod ? String(pod._id) : null;
+};
+
+/**
  * The set of pod ids a requester may WRITE to (owner/manager/creator/legacy
  * managedBy), for scoping bulk operations. Returns `null` for a super admin
  * (meaning "no restriction — all pods"). Use as:
