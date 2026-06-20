@@ -402,5 +402,8 @@ questionSchema.index({ folderId: 1, isActive: 1 });
 questionSchema.index({ bankId: 1, folderId: 1 });
 questionSchema.index({ tenantId: 1, idNumber: 1 }, { sparse: true });
 questionSchema.index({ tenantId: 1, status: 1 });
+// Soft-delete (trash + active) filtering by bank/folder without a scan.
+questionSchema.index({ bankId: 1, deletedAt: 1 });
+questionSchema.index({ folderId: 1, deletedAt: 1 });
 
 export const Question = mongoose.model<IQuestion>("Question", questionSchema);

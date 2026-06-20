@@ -994,11 +994,18 @@ export const listTags = async (req: Request, res: Response): Promise<void> => {
     const filter: any = { isActive: true };
     if (tenantId) filter.tenantId = tenantId;
 
+    // Cap the result so a tenant with thousands of unique tags can't return an
+    // unbounded payload. The top tags by usage are what the UI needs anyway.
+    const TAGS_CAP = Math.min(
+      1000,
+      Math.max(1, parseInt((req.query.limit as string) || "500", 10))
+    );
     const tags = await Question.aggregate([
       { $match: filter },
       { $unwind: "$tags" },
       { $group: { _id: "$tags", count: { $sum: 1 } } },
       { $sort: { count: -1 } },
+      { $limit: TAGS_CAP },
       { $project: { name: "$_id", count: 1, _id: 0 } },
     ]);
 

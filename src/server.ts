@@ -10,6 +10,7 @@ import cors from "cors";
 import morgan from "morgan";
 import http from "http";
 import path from "path";
+import { randomUUID } from "crypto";
 import cookieParser from "cookie-parser";
 import session from "express-session";
 import passport from "./config/passport.js";
@@ -97,7 +98,18 @@ app.use(
 );
 
 // ✅ Middleware
-app.use(morgan("dev"));
+// Request correlation id — attach to every request + echo as a response
+// header so a client error can be traced to the exact server log line.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const incoming = req.headers["x-request-id"];
+  const id =
+    (typeof incoming === "string" && incoming) || randomUUID();
+  (req as any).id = id;
+  res.setHeader("X-Request-Id", id);
+  next();
+});
+morgan.token("reqid", (req: any) => req.id || "-");
+app.use(morgan(':reqid :method :url :status :response-time ms'));
 app.use(cookieParser());
 
 // Razorpay subscription webhook — MUST be registered before express.json()
@@ -173,10 +185,16 @@ app.use((req: Request, res: Response) => {
 });
 
 // ✅ Centralized Error Handling
-app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-  console.error("❌ Error:", err.message);
+app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+  const reqId = (req as any).id;
+  console.error(`❌ Error [${reqId}]:`, err.message);
+  // Only leak stack traces outside production.
+  if (process.env.NODE_ENV !== "production" && err.stack) {
+    console.error(err.stack);
+  }
   res.status(err.status || 500).json({
     error: err.message || "Internal Server Error",
+    requestId: reqId,
   });
 });
 

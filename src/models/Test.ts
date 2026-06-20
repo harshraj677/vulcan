@@ -292,6 +292,9 @@ testSchema.pre("save", function (next) {
 
 testSchema.index({ podId: 1, folderId: 1, status: 1 });
 testSchema.index({ podId: 1, title: 1 });
+// Trash / active-list queries filter by deletedAt; this avoids a collection
+// scan when listing a pod's recycle bin or its live tests at scale.
+testSchema.index({ podId: 1, deletedAt: 1 });
 
 // Browse page sorts every test list by updatedAt desc. The compound
 // lets a single index cover both the pod-filter and the sort, so
