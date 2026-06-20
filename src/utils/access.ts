@@ -80,6 +80,41 @@ export const canWritePod = (
 };
 
 /**
+ * True if a pod is operationally suspended (isActive === false). A null/absent
+ * podId means the access isn't pod-scoped (public/subscription test) and is
+ * therefore never pod-suspended. Walks up the parent chain: suspending a parent
+ * pod cascades to its descendants, so a child of a suspended pod is also held.
+ *
+ * This is the single source of truth for student-side suspension enforcement —
+ * call it on every student access path (list, start, resume, save, submit) so
+ * suspension can't be bypassed by hitting a deeper endpoint directly.
+ */
+export const isPodSuspended = async (podId: any): Promise<boolean> => {
+  if (!podId) return false;
+
+  const seen = new Set<string>();
+  let currentId: any = podId;
+  let depth = 0;
+
+  while (currentId && depth < 20) {
+    const pid = currentId.toString();
+    if (seen.has(pid)) break;
+    seen.add(pid);
+
+    const pod = await Pod.findById(pid)
+      .select("isActive parentPodId")
+      .lean();
+    if (!pod) break;
+    if ((pod as any).isActive === false) return true;
+
+    currentId = (pod as any).parentPodId;
+    depth++;
+  }
+
+  return false;
+};
+
+/**
  * Read gate with nested-pod inheritance: an admin of a parent pod inherits read
  * access to its descendants. Walks up the `parentPodId` chain (bounded, with a
  * visited set to defend against cycles). Use on single-pod read paths where

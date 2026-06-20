@@ -17,6 +17,12 @@ import { emitTestEvent } from "../services/testLiveStream.service.js";
 import { finaliseAttempt } from "../services/autoSubmit.service.js";
 import { classifyHeartbeat } from "../services/proctoringValidator.service.js";
 import { activeSubscriptionForTier, highestActiveLevel } from "../services/subscriptionAccess.service.js";
+import { isPodSuspended } from "../utils/access.js";
+
+// Shared 403 body for a suspended pod — students keep their data but lose
+// access until the pod is reactivated.
+const POD_SUSPENDED_MESSAGE =
+  "Access to this test is paused because your institution's pod has been suspended. Please contact your administrator.";
 
 // All routes here are student-facing. `req.user._id` is the authenticated
 // student. Admin grading lives in testController.ts.
@@ -249,7 +255,11 @@ export const getTestInfoForStudent = async (req: Request, res: Response): Promis
           const c = a.maxAttemptsOverride ?? testDefault;
           return effectiveCap === 0 ? c === 0 : c === effectiveCap;
         }) || activeForUser[0];
-        effectiveAssignment = { ...winning, maxAttemptsOverride: effectiveCap };
+        // Mirror startAttempt: a suspended pod means this assignment grants no
+        // access, so don't surface it as available on the pre-test page.
+        if (!(await isPodSuspended(winning?.podId))) {
+          effectiveAssignment = { ...winning, maxAttemptsOverride: effectiveCap };
+        }
       }
       // No assignment but a subscription covers this public test → show
       // it as unlimited attempts (the subscription policy).
@@ -305,6 +315,11 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
     if (assignment && assignment.isActive) {
       if (assignment.availableFrom > now || assignment.availableUntil < now) {
         res.status(403).json({ message: "Test not available right now" });
+        return;
+      }
+      // Suspended pod → hold access (can't be bypassed by going straight to start).
+      if (await isPodSuspended(assignment.podId)) {
+        res.status(403).json({ message: POD_SUSPENDED_MESSAGE });
         return;
       }
     } else {
@@ -529,6 +544,10 @@ export const getAttemptQuestions = async (req: Request, res: Response): Promise<
       res.status(403).json({ message: "Not your attempt" });
       return;
     }
+    if (await isPodSuspended(attempt.podId)) {
+      res.status(403).json({ message: POD_SUSPENDED_MESSAGE });
+      return;
+    }
 
     // Read from the immutable snapshot, not the live Test doc. This is
     // the resume-stability and anti-cheat guarantee: a teacher editing
@@ -634,6 +653,10 @@ export const saveAnswer = async (req: Request, res: Response): Promise<void> => 
     }
     if (!userId || String(attempt.userId) !== String(userId)) {
       res.status(403).json({ message: "Not your attempt" });
+      return;
+    }
+    if (await isPodSuspended(attempt.podId)) {
+      res.status(403).json({ message: POD_SUSPENDED_MESSAGE });
       return;
     }
     if (attempt.status !== "in_progress") {

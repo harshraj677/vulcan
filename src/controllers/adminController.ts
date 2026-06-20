@@ -300,9 +300,10 @@ export const createRole = async (
         ...(creator.customPermissions || []),
       ];
 
-      const hasFullAccess = creatorPermissions.some(
-        (p) => p.feature === "all" && (p as any).accessLevel === "full"
-      );
+      // The "all" feature is the wildcard (matches createAdminUser's grant
+      // check). The old test for a non-existent `accessLevel === "full"` field
+      // meant a legitimate "all" holder was never recognized.
+      const hasFullAccess = creatorPermissions.some((p) => p.feature === "all");
 
       const failedChecks: { feature: string; reason: string }[] = [];
 
@@ -444,6 +445,29 @@ export const createAdminUser = async (
       if (!roleData) {
         res.status(400).json({ message: "The selected role does not exist." });
         return;
+      }
+      // 🔒 A creator may only hand out a role whose permissions they
+      // themselves hold. Without this, a non-super could assign a
+      // high-power role (e.g. one carrying feature "all") created by
+      // someone else and mint an admin that outranks them.
+      if (!creator.isSuperAdmin) {
+        const creatorEffective = [
+          ...(creator.rolePermissions || []),
+          ...(creator.customPermissions || []),
+        ];
+        const creatorHasAll = creatorEffective.some((cp) => cp.feature === "all");
+        const roleWithinScope =
+          creatorHasAll ||
+          (roleData.defaultPermissions || []).every((p) => {
+            const owned = creatorEffective.find((cp) => cp.feature === p.feature);
+            return owned && p.actions.every((a) => owned.actions.includes(a));
+          });
+        if (!roleWithinScope) {
+          res.status(403).json({
+            message: "Cannot assign a role with permissions higher than your own.",
+          });
+          return;
+        }
       }
       rolePermissions = roleData.defaultPermissions;
     }
@@ -856,6 +880,16 @@ export const toggleAdminActiveStatus = async (
 
     if (!requester) {
       res.status(401).json({ message: "Unauthorized." });
+      return;
+    }
+
+    // 🔒 Only the super admin may activate/deactivate admin accounts — this
+    // is an authority-level action, not a delegated one. Prevents a peer
+    // admin with Team:edit from disabling colleagues.
+    if (!requester.isSuperAdmin) {
+      res.status(403).json({
+        message: "Only the super admin can activate or deactivate admin accounts.",
+      });
       return;
     }
 
