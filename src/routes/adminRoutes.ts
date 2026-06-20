@@ -29,7 +29,7 @@ import {
 import {
   requireAdmin,
   requirePermission,
-  requireCreateUserPermission,
+  requireCanCreateAdmin,
 } from "../middlewares/adminMiddleware.js";
 
 import { protect } from "../middlewares/authMiddleware.js";
@@ -63,7 +63,7 @@ router.post(
 // ✅ 5. Admin User Management
 router.post(
   "/create-user",
-  requireCreateUserPermission as RequestHandler,
+  requireCanCreateAdmin as RequestHandler,
   createAdminUser as RequestHandler
 );
 router.get(

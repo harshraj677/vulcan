@@ -35,6 +35,13 @@ export interface IAdmin extends Document {
   isActive: boolean;
   deactivatedAt?: Date | null;
   deactivatedReason?: string | null;
+  // Audit trail of lifecycle/permission events on this account (who did what).
+  activityLogs?: {
+    action: string;
+    message?: string;
+    performedBy?: Types.ObjectId | null;
+    timestamp?: Date;
+  }[];
 
   generateAccessToken(): Promise<string>;
   generatePasswordResetToken(): Promise<string>;
@@ -138,6 +145,16 @@ const adminSchema = new mongoose.Schema<IAdmin>(
     isActive: { type: Boolean, default: true, index: true },
     deactivatedAt: { type: Date, default: null },
     deactivatedReason: { type: String, default: null },
+
+    // Audit trail (who created/activated/deactivated/re-permissioned this admin).
+    activityLogs: [
+      {
+        action: { type: String, required: true },
+        message: { type: String },
+        performedBy: { type: Schema.Types.ObjectId, ref: "Admin", default: null },
+        timestamp: { type: Date, default: Date.now },
+      },
+    ],
   },
   { timestamps: true }
 );

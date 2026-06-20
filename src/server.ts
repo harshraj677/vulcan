@@ -52,6 +52,15 @@ for (const key of requiredEnvVars) {
   }
 }
 
+// 🚨 DEV_MODE fabricates a super-admin and skips auth, the single-super-admin
+// lock, and the deactivated-account checks. It must NEVER run in production.
+if (process.env.NODE_ENV === "production" && process.env.DEV_MODE === "true") {
+  console.error(
+    "❌ DEV_MODE=true is forbidden in production — it bypasses authentication. Exiting."
+  );
+  process.exit(1);
+}
+
 const app: Application = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;

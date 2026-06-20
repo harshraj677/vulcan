@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
 import { Admin } from "../models/Admin.js";
 import { Role } from "../models/Role.js"; // ✅ Ensure you're using the named export
+import { logAdminActivity } from "./adminLogger.js";
 
 dotenv.config();
 
@@ -21,13 +22,26 @@ export const initializeSuperAdmin = async (): Promise<void> => {
     // 🔒 Single super-admin policy: demote any account flagged isSuperAdmin
     // that is NOT the designated platform owner. There can only ever be one
     // super admin (the env-configured Vulcan account).
-    const strays = await Admin.updateMany(
-      { isSuperAdmin: true, email: { $ne: normalizedEmail } },
-      { $set: { isSuperAdmin: false } }
-    );
-    if (strays.modifiedCount > 0) {
+    const strayAdmins = await Admin.find({
+      isSuperAdmin: true,
+      email: { $ne: normalizedEmail },
+    }).select("_id email");
+    if (strayAdmins.length > 0) {
+      await Admin.updateMany(
+        { _id: { $in: strayAdmins.map((a) => a._id) } },
+        { $set: { isSuperAdmin: false } }
+      );
+      // Audit each demotion on the affected account (system-initiated).
+      for (const a of strayAdmins) {
+        await logAdminActivity(
+          a._id as any,
+          "demote_super",
+          "Super-admin flag removed by single-super-admin policy at startup.",
+          null
+        );
+      }
       console.warn(
-        `⚠️ Demoted ${strays.modifiedCount} stray super admin(s) — only ${normalizedEmail} may be super admin.`
+        `⚠️ Demoted ${strayAdmins.length} stray super admin(s) — only ${normalizedEmail} may be super admin.`
       );
     }
 

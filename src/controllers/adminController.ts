@@ -8,6 +8,7 @@ import { type IBlacklist, Blacklist } from "../models/Blacklist.js";
 import { Pod } from "../models/Pod.js";
 import { canWritePod } from "../utils/access.js";
 import { logPodActivity } from "../utils/podLogger.js";
+import { logAdminActivity } from "../utils/adminLogger.js";
 import { User } from "../models/User.js";
 import { Interview } from "../models/Interview.js";
 import { Coupon } from "../models/Coupon.js";
@@ -419,11 +420,12 @@ export const createAdminUser = async (
       return;
     }
 
-    // 🚫 Permission to create roles check
-    if (!creator.isSuperAdmin && !creator.canCreateRoles) {
+    // 🚫 Permission to create admin accounts (canCreateUser, not canCreateRoles
+    // — creating an admin is a user-management action, not role authoring).
+    if (!creator.isSuperAdmin && !creator.canCreateUser) {
       res
         .status(403)
-        .json({ message: "You do not have permission to create roles." });
+        .json({ message: "You do not have permission to create admin accounts." });
       return;
     }
 
@@ -587,6 +589,13 @@ export const createAdminUser = async (
 
     await newAdmin.save();
 
+    await logAdminActivity(
+      newAdmin._id as mongoose.Types.ObjectId,
+      "create",
+      `Account created by ${creator.email}.`,
+      creator._id as mongoose.Types.ObjectId
+    );
+
     // ✅ Add the new admin to each assigned pod's team. Already validated
     // above; skip any pod where they're somehow already a member.
     for (const { pod, role } of resolvedAssignments) {
@@ -711,6 +720,13 @@ export const updateAdminPermissions = async (
     if (canCreateRoles !== undefined) target.canCreateRoles = canCreateRoles;
 
     await target.save();
+
+    await logAdminActivity(
+      target._id as mongoose.Types.ObjectId,
+      "permissions_update",
+      `Permissions updated by ${creator.email}.`,
+      creator._id as mongoose.Types.ObjectId
+    );
 
     res.status(200).json({
       message: "Permissions updated.",
@@ -842,13 +858,23 @@ export const deleteAdmin = async (
       return;
     }
 
+    // ✅ Remove the admin from every pod team first, so no pod is left with a
+    // dangling podAdmins[] entry pointing at a deleted account.
+    const teamCleanup = await Pod.updateMany(
+      { "podAdmins.adminId": adminId },
+      { $pull: { podAdmins: { adminId } } }
+    );
+
     // ✅ Delete the admin
     await adminToDelete.deleteOne();
 
-    console.log(`✅ Admin '${adminToDelete.email}' (ID: ${adminId}) deleted successfully by ${requester.email}`);
+    console.log(
+      `✅ Admin '${adminToDelete.email}' (ID: ${adminId}) deleted by ${requester.email}; removed from ${teamCleanup.modifiedCount} pod team(s)`
+    );
 
     res.status(200).json({
       message: `Admin '${adminToDelete.name}' has been successfully deleted.`,
+      removedFromPods: teamCleanup.modifiedCount,
       deletedAdmin: {
         id: adminToDelete._id,
         name: adminToDelete.name,
@@ -928,6 +954,15 @@ export const toggleAdminActiveStatus = async (
       ? reason.trim().slice(0, 300)
       : null;
     await target.save();
+
+    await logAdminActivity(
+      target._id as mongoose.Types.ObjectId,
+      target.isActive ? "activate" : "deactivate",
+      target.isActive
+        ? `Account reactivated by ${requester.email}.`
+        : `Account deactivated by ${requester.email}${target.deactivatedReason ? ` — ${target.deactivatedReason}` : ""}.`,
+      requester._id as mongoose.Types.ObjectId
+    );
 
     console.log(
       `✅ Admin '${target.email}' ${target.isActive ? "activated" : "deactivated"} by ${requester.email}`
@@ -1044,6 +1079,12 @@ export const refreshTokenAdmin = async (
     const admin = await Admin.findById(decoded.id);
     if (!admin) {
       res.status(404).json({ message: "Admin not found." });
+      return;
+    }
+
+    // 🚫 Deactivated admins can't refresh into a fresh session.
+    if (admin.isActive === false) {
+      res.status(403).json({ message: "This admin account has been deactivated." });
       return;
     }
 
