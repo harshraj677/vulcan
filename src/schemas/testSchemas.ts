@@ -114,6 +114,9 @@ const testBaseSchema = z
     thumbnail: z.string().url().max(2000).nullable().optional(),
     summary: z.string().max(500).nullable().optional(),
     tags: z.array(z.string().max(40)).max(20).default([]),
+    // ── Quiz licensing ──
+    accessType: z.enum(["pod", "public", "subscription", "license"]).optional(),
+    licenseSeats: z.number().int().min(0).max(1_000_000).optional(),
   });
 
 export const createTestSchema = testBaseSchema

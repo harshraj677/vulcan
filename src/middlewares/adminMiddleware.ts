@@ -161,6 +161,28 @@ export const requireCreateUserPermission: RequestHandler = (req, res, next) => {
 };
 
 //
+// ✅ 3b. Admin-creation gate
+//
+// The old `requireCreateUserPermission` was written for ROLE creation — it
+// reads req.body.role / req.body.permissions, which the admin-creation body
+// doesn't send, so a delegated admin with `canCreateUser` was always rejected
+// (and could even hit a TypeError on `permissions.every`). This is the correct
+// gate: a requester may create admins if they are super or hold canCreateUser.
+// The createAdminUser controller still does the detailed per-permission /
+// per-role "can't grant above your own" validation.
+//
+export const requireCanCreateAdmin: RequestHandler = (req, res, next) => {
+  const account = req.account as IAdmin | undefined;
+  if (!account || (req.role !== "admin" && req.role !== "super-admin")) {
+    return res.status(403).json({ message: "Admins only." });
+  }
+  if (account.isSuperAdmin || account.canCreateUser) return next();
+  return res
+    .status(403)
+    .json({ message: "You do not have permission to create admin accounts." });
+};
+
+//
 // ✅ 4. Super Admin Only Access
 //
 export const requireSuperAdmin: RequestHandler = (req, res, next) => {

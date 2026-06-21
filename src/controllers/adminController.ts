@@ -6,6 +6,9 @@ import { Admin, type IAdmin } from "../models/Admin.js";
 import { Role, type IRole } from "../models/Role.js";
 import { type IBlacklist, Blacklist } from "../models/Blacklist.js";
 import { Pod } from "../models/Pod.js";
+import { canWritePod, resolveAdminPodId } from "../utils/access.js";
+import { logPodActivity } from "../utils/podLogger.js";
+import { logAdminActivity } from "../utils/adminLogger.js";
 import { User } from "../models/User.js";
 import { Interview } from "../models/Interview.js";
 import { Coupon } from "../models/Coupon.js";
@@ -38,6 +41,10 @@ interface CreateAdminUserBody {
   canDeleteUser?: boolean;
   canCreateRoles?: boolean;
   isSuperAdmin?: boolean;
+  // Pods this admin should manage, with their pod-scoped role. The admin is
+  // added to each pod's team on creation — their permissions then apply only
+  // to these pods.
+  podAssignments?: { podId: string; role: "owner" | "manager" | "viewer" }[];
 }
 
 interface SetupPasswordBody {
@@ -102,12 +109,20 @@ export const loginAdmin = async (
       return;
     }
 
-    // Look up the pod managed by this admin
-    const managedPod = await Pod.findOne({
-      managedBy: admin._id,
-      isDeleted: false
-    });
-    console.log(admin);
+    // 🚫 Deactivated accounts cannot log in (super admin is never deactivatable).
+    if (admin.isActive === false) {
+      console.warn("❌ Deactivated admin attempted login:", email);
+      res.status(403).json({
+        message:
+          "This admin account has been deactivated. Please contact the platform administrator.",
+      });
+      return;
+    }
+
+    // Resolve this admin's home pod from ANY relationship (managedBy, the
+    // podAdmins[] team, or createdBy) — not just managedBy, so admins assigned
+    // via pod-assignment land on their pod instead of "No Pod Assigned".
+    const homePodId = await resolveAdminPodId(admin._id);
 
     if (!password) {
       console.warn("⚠️ No password provided in request body");
@@ -194,7 +209,7 @@ export const loginAdmin = async (
         email: admin.email,
         isSuperAdmin: admin.isSuperAdmin,
         role: (admin.role as any)?.name || null,
-        podId: managedPod?._id || null,
+        podId: homePodId,
       },
     });
   } catch (error) {
@@ -284,9 +299,10 @@ export const createRole = async (
         ...(creator.customPermissions || []),
       ];
 
-      const hasFullAccess = creatorPermissions.some(
-        (p) => p.feature === "all" && (p as any).accessLevel === "full"
-      );
+      // The "all" feature is the wildcard (matches createAdminUser's grant
+      // check). The old test for a non-existent `accessLevel === "full"` field
+      // meant a legitimate "all" holder was never recognized.
+      const hasFullAccess = creatorPermissions.some((p) => p.feature === "all");
 
       const failedChecks: { feature: string; reason: string }[] = [];
 
@@ -369,6 +385,7 @@ export const createAdminUser = async (
       canDeleteUser,
       canCreateRoles,
       isSuperAdmin,
+      podAssignments,
     } = req.body;
 
     const creator = req.account as IAdmin | undefined;
@@ -389,19 +406,24 @@ export const createAdminUser = async (
       JSON.stringify(customPermissions, null, 2)
     );
 
-    // 🚫 Prevent non-superadmin from creating another superadmin
-    if (isSuperAdmin && !creator.isSuperAdmin) {
-      res
-        .status(403)
-        .json({ message: "Only Super Admins can create another Super Admin." });
+    // 🚫 Single super-admin policy: there is exactly one super admin — the
+    // platform owner (Vulcan, set via SUPER_ADMIN_EMAIL). No additional super
+    // admins can ever be created, regardless of who is asking. Everyone else
+    // gets scoped permissions instead.
+    if (isSuperAdmin) {
+      res.status(403).json({
+        message:
+          "Only one super admin exists (the platform owner). Additional super admins cannot be created — grant scoped permissions instead.",
+      });
       return;
     }
 
-    // 🚫 Permission to create roles check
-    if (!creator.isSuperAdmin && !creator.canCreateRoles) {
+    // 🚫 Permission to create admin accounts (canCreateUser, not canCreateRoles
+    // — creating an admin is a user-management action, not role authoring).
+    if (!creator.isSuperAdmin && !creator.canCreateUser) {
       res
         .status(403)
-        .json({ message: "You do not have permission to create roles." });
+        .json({ message: "You do not have permission to create admin accounts." });
       return;
     }
 
@@ -423,6 +445,29 @@ export const createAdminUser = async (
       if (!roleData) {
         res.status(400).json({ message: "The selected role does not exist." });
         return;
+      }
+      // 🔒 A creator may only hand out a role whose permissions they
+      // themselves hold. Without this, a non-super could assign a
+      // high-power role (e.g. one carrying feature "all") created by
+      // someone else and mint an admin that outranks them.
+      if (!creator.isSuperAdmin) {
+        const creatorEffective = [
+          ...(creator.rolePermissions || []),
+          ...(creator.customPermissions || []),
+        ];
+        const creatorHasAll = creatorEffective.some((cp) => cp.feature === "all");
+        const roleWithinScope =
+          creatorHasAll ||
+          (roleData.defaultPermissions || []).every((p) => {
+            const owned = creatorEffective.find((cp) => cp.feature === p.feature);
+            return owned && p.actions.every((a) => owned.actions.includes(a));
+          });
+        if (!roleWithinScope) {
+          res.status(403).json({
+            message: "Cannot assign a role with permissions higher than your own.",
+          });
+          return;
+        }
       }
       rolePermissions = roleData.defaultPermissions;
     }
@@ -490,6 +535,33 @@ export const createAdminUser = async (
       return;
     }
 
+    // ✅ Validate pod assignments BEFORE creating the admin, so a bad
+    // assignment never leaves an orphaned account behind. The creator may
+    // only assign pods they themselves can write to (super admin: any pod).
+    const VALID_POD_ROLES = ["owner", "manager", "viewer"] as const;
+    let resolvedAssignments: { pod: any; role: (typeof VALID_POD_ROLES)[number] }[] = [];
+    if (Array.isArray(podAssignments) && podAssignments.length > 0) {
+      for (const a of podAssignments) {
+        if (!a?.podId || !mongoose.Types.ObjectId.isValid(a.podId)) {
+          res.status(400).json({ message: "Invalid pod id in assignments." });
+          return;
+        }
+        const role = VALID_POD_ROLES.includes(a.role as any) ? a.role : "manager";
+        const pod = await Pod.findById(a.podId);
+        if (!pod || pod.isDeleted) {
+          res.status(404).json({ message: `Pod ${a.podId} not found.` });
+          return;
+        }
+        if (!canWritePod(creator, pod)) {
+          res.status(403).json({
+            message: `You cannot assign admins to pod "${pod.name}".`,
+          });
+          return;
+        }
+        resolvedAssignments.push({ pod, role: role as (typeof VALID_POD_ROLES)[number] });
+      }
+    }
+
     // 🪙 Setup token for password creation link
     const setupToken = jwt.sign({ email }, process.env.JWT_SECRET as string, {
       expiresIn: "24h",
@@ -515,6 +587,36 @@ export const createAdminUser = async (
 
     await newAdmin.save();
 
+    await logAdminActivity(
+      newAdmin._id as mongoose.Types.ObjectId,
+      "create",
+      `Account created by ${creator.email}.`,
+      creator._id as mongoose.Types.ObjectId
+    );
+
+    // ✅ Add the new admin to each assigned pod's team. Already validated
+    // above; skip any pod where they're somehow already a member.
+    for (const { pod, role } of resolvedAssignments) {
+      const newAdminId = newAdmin._id as mongoose.Types.ObjectId;
+      const already = (pod.podAdmins || []).some(
+        (pa: any) => pa?.adminId && pa.adminId.toString() === newAdminId.toString()
+      );
+      if (already) continue;
+      pod.podAdmins = pod.podAdmins || [];
+      pod.podAdmins.push({
+        adminId: newAdmin._id as mongoose.Types.ObjectId,
+        role,
+        addedBy: creator._id as mongoose.Types.ObjectId,
+      } as any);
+      await pod.save();
+      await logPodActivity(
+        pod._id as mongoose.Types.ObjectId,
+        "admin_added",
+        `${newAdmin.name} added to pod team as ${role}.`,
+        creator._id as mongoose.Types.ObjectId
+      );
+    }
+
     // ✅ Send password setup email
     sendPasswordSetupEmail(name, email, setupToken);
 
@@ -528,6 +630,11 @@ export const createAdminUser = async (
         email: newAdmin.email,
         isSuperAdmin: newAdmin.isSuperAdmin,
         role: newAdmin.role,
+        assignedPods: resolvedAssignments.map((a) => ({
+          podId: a.pod._id,
+          name: a.pod.name,
+          role: a.role,
+        })),
       },
     });
   } catch (error) {
@@ -611,6 +718,13 @@ export const updateAdminPermissions = async (
     if (canCreateRoles !== undefined) target.canCreateRoles = canCreateRoles;
 
     await target.save();
+
+    await logAdminActivity(
+      target._id as mongoose.Types.ObjectId,
+      "permissions_update",
+      `Permissions updated by ${creator.email}.`,
+      creator._id as mongoose.Types.ObjectId
+    );
 
     res.status(200).json({
       message: "Permissions updated.",
@@ -742,13 +856,23 @@ export const deleteAdmin = async (
       return;
     }
 
+    // ✅ Remove the admin from every pod team first, so no pod is left with a
+    // dangling podAdmins[] entry pointing at a deleted account.
+    const teamCleanup = await Pod.updateMany(
+      { "podAdmins.adminId": adminId },
+      { $pull: { podAdmins: { adminId } } }
+    );
+
     // ✅ Delete the admin
     await adminToDelete.deleteOne();
 
-    console.log(`✅ Admin '${adminToDelete.email}' (ID: ${adminId}) deleted successfully by ${requester.email}`);
+    console.log(
+      `✅ Admin '${adminToDelete.email}' (ID: ${adminId}) deleted by ${requester.email}; removed from ${teamCleanup.modifiedCount} pod team(s)`
+    );
 
     res.status(200).json({
       message: `Admin '${adminToDelete.name}' has been successfully deleted.`,
+      removedFromPods: teamCleanup.modifiedCount,
       deletedAdmin: {
         id: adminToDelete._id,
         name: adminToDelete.name,
@@ -758,6 +882,120 @@ export const deleteAdmin = async (
     });
   } catch (error) {
     console.error("❌ Error deleting admin:", error);
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+/**
+ * @desc   Activate / deactivate an admin account (reversible). A deactivated
+ *         admin keeps all data but cannot log in or act. The single super
+ *         admin can never be deactivated, and you can't deactivate yourself.
+ * @route  PATCH /api/admin/:adminId/active
+ * @access Private (super admin, or admin with Team:edit)
+ */
+export const toggleAdminActiveStatus = async (
+  req: Request<{ adminId: string }, {}, { reason?: string }>,
+  res: Response
+): Promise<void> => {
+  try {
+    const requester = req.account as IAdmin | undefined;
+    const { adminId } = req.params;
+    const { reason } = req.body ?? {};
+
+    if (!requester) {
+      res.status(401).json({ message: "Unauthorized." });
+      return;
+    }
+
+    // 🔒 Only the super admin may activate/deactivate admin accounts — this
+    // is an authority-level action, not a delegated one. Prevents a peer
+    // admin with Team:edit from disabling colleagues.
+    if (!requester.isSuperAdmin) {
+      res.status(403).json({
+        message: "Only the super admin can activate or deactivate admin accounts.",
+      });
+      return;
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(adminId)) {
+      res.status(400).json({ message: "Invalid admin ID format." });
+      return;
+    }
+
+    const target = await Admin.findById(adminId);
+    if (!target) {
+      res.status(404).json({ message: "Admin not found." });
+      return;
+    }
+
+    // 🚫 The super admin can never be deactivated.
+    if (target.isSuperAdmin) {
+      res.status(400).json({
+        message: "The super admin account cannot be deactivated.",
+      });
+      return;
+    }
+
+    // 🚫 Can't deactivate yourself.
+    if (requester._id && requester._id.toString() === adminId) {
+      res.status(400).json({
+        message: "You cannot deactivate your own account.",
+      });
+      return;
+    }
+
+    target.isActive = !(target.isActive ?? true);
+    target.deactivatedAt = target.isActive ? null : new Date();
+    target.deactivatedReason = target.isActive
+      ? null
+      : typeof reason === "string"
+      ? reason.trim().slice(0, 300)
+      : null;
+    await target.save();
+
+    await logAdminActivity(
+      target._id as mongoose.Types.ObjectId,
+      target.isActive ? "activate" : "deactivate",
+      target.isActive
+        ? `Account reactivated by ${requester.email}.`
+        : `Account deactivated by ${requester.email}${target.deactivatedReason ? ` — ${target.deactivatedReason}` : ""}.`,
+      requester._id as mongoose.Types.ObjectId
+    );
+
+    console.log(
+      `✅ Admin '${target.email}' ${target.isActive ? "activated" : "deactivated"} by ${requester.email}`
+    );
+
+    // When deactivating, warn if this admin solely manages pods (managedBy):
+    // those pods would have no day-to-day manager (only the super admin) until
+    // ownership is transferred. Surface them so the super admin can reassign.
+    let orphanedPods: { id: string; name: string }[] = [];
+    if (!target.isActive) {
+      const managed = await Pod.find({ managedBy: target._id, isDeleted: false })
+        .select("_id name")
+        .lean();
+      orphanedPods = managed.map((p) => ({ id: String(p._id), name: p.name }));
+    }
+
+    res.status(200).json({
+      message: target.isActive ? "Admin activated." : "Admin deactivated.",
+      ...(orphanedPods.length
+        ? {
+            warning: `This admin manages ${orphanedPods.length} pod(s) that now have no active manager. Transfer ownership to keep them maintainable.`,
+            managedPods: orphanedPods,
+          }
+        : {}),
+      admin: {
+        id: target._id,
+        name: target.name,
+        email: target.email,
+        isActive: target.isActive,
+        deactivatedAt: target.deactivatedAt,
+        deactivatedReason: target.deactivatedReason,
+      },
+    });
+  } catch (error) {
+    console.error("❌ Error toggling admin active status:", error);
     res.status(500).json({ message: "Internal server error." });
   }
 };
@@ -856,6 +1094,12 @@ export const refreshTokenAdmin = async (
     const admin = await Admin.findById(decoded.id);
     if (!admin) {
       res.status(404).json({ message: "Admin not found." });
+      return;
+    }
+
+    // 🚫 Deactivated admins can't refresh into a fresh session.
+    if (admin.isActive === false) {
+      res.status(403).json({ message: "This admin account has been deactivated." });
       return;
     }
 
@@ -974,11 +1218,8 @@ export const getCurrentAdmin = async (
       return;
     }
 
-    // Look up the pod managed by this admin
-    const managedPod = await Pod.findOne({
-      managedBy: admin._id,
-      isDeleted: false
-    });
+    // Resolve home pod from any relationship (managedBy / podAdmins / createdBy).
+    const homePodId = await resolveAdminPodId(admin._id);
 
     res.status(200).json({
       id: admin._id,
@@ -986,7 +1227,7 @@ export const getCurrentAdmin = async (
       email: admin.email,
       role: admin.role,
       isSuperAdmin: admin.isSuperAdmin,
-      podId: managedPod?._id || null, // Include podId here
+      podId: homePodId, // Include podId here
       rolePermissions: admin.rolePermissions,
       customPermissions: admin.customPermissions,
       extraPermissions: admin.extraPermissions,

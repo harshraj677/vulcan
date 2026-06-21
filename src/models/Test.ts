@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document, Types } from "mongoose";
+import { randomBytes } from "crypto";
 import {
   type TestMode,
   type TestStatus,
@@ -98,6 +99,18 @@ export interface ITest extends Document {
   // Subscription access: 0 = not included in any plan. N ≥ 1 means a
   // subscriber whose plan level ≥ N can take this test without buying it.
   subscriptionTier: number;
+  // ── Quiz licensing ────────────────────────────────────────────────
+  // How students gain access to THIS test (exactly one mode):
+  //  - "pod"          : institutional — via a pod TestAssignment (default)
+  //  - "public"       : open — any signed-in user can take it (board/free)
+  //  - "subscription" : tier-gated (see subscriptionTier)
+  //  - "license"      : admin issues per-student seats (see TestLicense)
+  accessType: "pod" | "public" | "subscription" | "license";
+  // Short human-friendly shareable id, e.g. "QZ-7F3K9A". Auto-generated.
+  testCode: string;
+  // For accessType "license": total seats (0 = unlimited). Issued licenses
+  // are counted against this cap.
+  licenseSeats: number;
   // Store-card metadata (only meaningful for public tests).
   thumbnail?: string | null;
   summary?: string | null; // short marketing blurb, distinct from description
@@ -211,6 +224,14 @@ const testSchema = new Schema<ITest>(
     validityDays: { type: Number, default: null, min: 1 },
     publicAttempts: { type: Number, default: 1, min: 0 },
     subscriptionTier: { type: Number, default: 0, min: 0, index: true },
+    accessType: {
+      type: String,
+      enum: ["pod", "public", "subscription", "license"],
+      default: "pod",
+      index: true,
+    },
+    testCode: { type: String, unique: true, sparse: true, index: true },
+    licenseSeats: { type: Number, default: 0, min: 0 },
     thumbnail: { type: String, default: null },
     summary: { type: String, default: null },
     tags: { type: [String], default: [] },
@@ -262,6 +283,16 @@ testSchema.pre(
 // attempt-start. Without this admins would see "0 questions / 0 marks"
 // on a pool-only test, which would be confusing.
 testSchema.pre("save", function (next) {
+  // Assign a friendly shareable code once, on first save.
+  if (!this.testCode) {
+    // Crockford-ish base32 (no ambiguous chars), 6 chars → ~1B space.
+    const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    const bytes = randomBytes(6);
+    let code = "";
+    for (let i = 0; i < 6; i++) code += alphabet[bytes[i]! % alphabet.length];
+    this.testCode = `QZ-${code}`;
+  }
+
   let qCount = 0;
   let marks = 0;
   for (const sec of this.sections) {
@@ -293,6 +324,9 @@ testSchema.pre("save", function (next) {
 
 testSchema.index({ podId: 1, folderId: 1, status: 1 });
 testSchema.index({ podId: 1, title: 1 });
+// Trash / active-list queries filter by deletedAt; this avoids a collection
+// scan when listing a pod's recycle bin or its live tests at scale.
+testSchema.index({ podId: 1, deletedAt: 1 });
 
 // Browse page sorts every test list by updatedAt desc. The compound
 // lets a single index cover both the pod-filter and the sort, so

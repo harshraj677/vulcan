@@ -33,6 +33,7 @@ import { aiExtract } from "../controllers/aiExtractController.js";
 
 import { protect } from "../middlewares/authMiddleware.js";
 import { requireAdmin } from "../middlewares/adminMiddleware.js";
+import { adminWriteLimiter } from "../middlewares/rateLimitTests.js";
 
 const router: Router = express.Router();
 
@@ -56,32 +57,32 @@ router.use(protect as RequestHandler);
 router.use(requireAdmin() as RequestHandler);
 
 // Bulk import (before :id routes)
-router.post("/bulk-import", bulkImportQuestions as RequestHandler);
+router.post("/bulk-import", adminWriteLimiter, bulkImportQuestions as RequestHandler);
 
 // Moodle XML import — accepts either file upload or raw XML in body
 const xmlUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024 }, // 20MB Moodle XML allowed
 }).single("xml");
-router.post("/import-moodle-xml", xmlUpload as any, importMoodleXml as RequestHandler);
+router.post("/import-moodle-xml", adminWriteLimiter, xmlUpload as any, importMoodleXml as RequestHandler);
 
 // AI: generate explanation for a draft question (no persistence)
-router.post("/generate-explanation", aiGenerateExplanation as RequestHandler);
+router.post("/generate-explanation", adminWriteLimiter, aiGenerateExplanation as RequestHandler);
 
 // AI: rubric-based grading of free-response answers (essay/short-answer/etc).
 // Stateless — used both at submission time and from the editor's
 // "Test grade" panel to validate a rubric before publishing.
-router.post("/grade-essay", aiGradeEssay as RequestHandler);
+router.post("/grade-essay", adminWriteLimiter, aiGradeEssay as RequestHandler);
 
 // Universal answer evaluation. Handles every question type — exact
 // match, fuzzy match, AI rubric, recursive case-study. Stateless;
 // used by student-submit flows and the editor's Test Answer panel.
-router.post("/evaluate", aiEvaluateAnswer as RequestHandler);
+router.post("/evaluate", adminWriteLimiter, aiEvaluateAnswer as RequestHandler);
 
 // Bulk operations (Moodle-inspired question bank actions)
-router.post("/bulk-delete", bulkDelete as RequestHandler);
-router.post("/bulk-move", bulkMove as RequestHandler);
-router.post("/bulk-status", bulkStatus as RequestHandler);
+router.post("/bulk-delete", adminWriteLimiter, bulkDelete as RequestHandler);
+router.post("/bulk-move", adminWriteLimiter, bulkMove as RequestHandler);
+router.post("/bulk-status", adminWriteLimiter, bulkStatus as RequestHandler);
 
 // Tags management
 router.get("/tags", listTags as RequestHandler);
@@ -100,7 +101,7 @@ const pdfUpload = multer({
   },
 }).single("pdf");
 
-router.post("/ai-generate", pdfUpload as any, aiGenerate as RequestHandler);
+router.post("/ai-generate", adminWriteLimiter, pdfUpload as any, aiGenerate as RequestHandler);
 router.get("/ai-generate", listJobs as RequestHandler);
 router.get("/ai-generate/:jobId", getJobStatus as RequestHandler);
 
@@ -123,7 +124,7 @@ const extractUpload = multer({
     else cb(new Error("Only PDF or image files (PNG, JPG, WEBP) are accepted"));
   },
 }).single("file");
-router.post("/ai-extract", extractUpload as any, aiExtract as RequestHandler);
+router.post("/ai-extract", adminWriteLimiter, extractUpload as any, aiExtract as RequestHandler);
 
 // CRUD (generic :id routes last)
 router.post("/", upload as any, createQuestion as RequestHandler);

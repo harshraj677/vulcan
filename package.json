@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
@@ -11,6 +14,7 @@
     "test:watch": "vitest --testTimeout=60000 --hookTimeout=120000",
     "test:integration": "vitest run src/__tests__ --testTimeout=60000 --hookTimeout=120000",
     "seed:testpod": "tsx src/scripts/seedTestPod.ts",
+    "seed:dummyadmin": "tsx src/scripts/seedDummyAdmin.ts",
     "db:indexes": "tsx src/scripts/auditTestIndexes.ts"
   },
   "repository": {

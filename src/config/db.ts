@@ -11,8 +11,13 @@ const connectDB = async () => {
     connectTimeoutMS: 60000, // ⏳ Increased timeout for slow connections
     socketTimeoutMS: 60000, // ⏳ Increased socket timeout
     serverSelectionTimeoutMS: 60000, // ⏳ Increased server selection timeout
-    maxPoolSize: 10, // 🛠 Manage connections efficiently
-    autoIndex: true, // 🛠 Ensure indexes are built automatically
+    // Connection pool. A pool of 10 starves under bursty load (e.g. a whole
+    // class hitting "Begin Test" at once) — each request holds a connection
+    // for its full query chain. Default to 50, override via MONGO_POOL_SIZE.
+    // Keep it under the Atlas tier's per-node connection cap.
+    maxPoolSize: parseInt(process.env.MONGO_POOL_SIZE || "50", 10),
+    minPoolSize: 5, // keep warm connections ready for a burst
+    autoIndex: process.env.NODE_ENV !== "production", // build indexes in dev/test; manage explicitly in prod
     family: 4, // 🛠 Use IPv4, prevents certain connection issues
     retryWrites: true, // 🛠 Enable retryable writes
   };

@@ -12,6 +12,7 @@ import {
   getCurrentAdmin,
   refreshTokenAdmin,
   deleteAdmin,
+  toggleAdminActiveStatus,
   getAllUsers,
   deleteUser,
   createCoupon,
@@ -28,7 +29,7 @@ import {
 import {
   requireAdmin,
   requirePermission,
-  requireCreateUserPermission,
+  requireCanCreateAdmin,
 } from "../middlewares/adminMiddleware.js";
 
 import { protect } from "../middlewares/authMiddleware.js";
@@ -62,7 +63,7 @@ router.post(
 // ✅ 5. Admin User Management
 router.post(
   "/create-user",
-  requireCreateUserPermission as RequestHandler,
+  requireCanCreateAdmin as RequestHandler,
   createAdminUser as RequestHandler
 );
 router.get(
@@ -79,6 +80,13 @@ router.delete(
   "/:adminId",
   requirePermission("SuperAdmin", "delete") as RequestHandler,
   deleteAdmin as RequestHandler
+);
+
+// ✅ Activate / deactivate an admin account (reversible)
+router.patch(
+  "/:adminId/active",
+  requirePermission("Team", "edit") as RequestHandler,
+  toggleAdminActiveStatus as unknown as RequestHandler
 );
 
 // ✅ 6. Get All Users (Super Admin Only)

@@ -30,6 +30,18 @@ export interface IAdmin extends Document {
   passwordResetToken?: string | undefined;
   passwordResetExpires?: Date | undefined;
   verified: boolean;
+  // Account enable/disable. A deactivated admin keeps all their data but
+  // cannot log in or perform any action. Reversible. Defaults to active.
+  isActive: boolean;
+  deactivatedAt?: Date | null;
+  deactivatedReason?: string | null;
+  // Audit trail of lifecycle/permission events on this account (who did what).
+  activityLogs?: {
+    action: string;
+    message?: string;
+    performedBy?: Types.ObjectId | null;
+    timestamp?: Date;
+  }[];
 
   generateAccessToken(): Promise<string>;
   generatePasswordResetToken(): Promise<string>;
@@ -128,6 +140,21 @@ const adminSchema = new mongoose.Schema<IAdmin>(
     passwordResetExpires: { type: Date, default: null },
 
     verified: { type: Boolean, default: false },
+
+    // Account enable/disable (reversible). Deactivated admins can't log in.
+    isActive: { type: Boolean, default: true, index: true },
+    deactivatedAt: { type: Date, default: null },
+    deactivatedReason: { type: String, default: null },
+
+    // Audit trail (who created/activated/deactivated/re-permissioned this admin).
+    activityLogs: [
+      {
+        action: { type: String, required: true },
+        message: { type: String },
+        performedBy: { type: Schema.Types.ObjectId, ref: "Admin", default: null },
+        timestamp: { type: Date, default: Date.now },
+      },
+    ],
   },
   { timestamps: true }
 );

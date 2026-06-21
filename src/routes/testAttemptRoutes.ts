@@ -17,6 +17,7 @@ import {
   saveAnswerLimiter,
   submitAttemptLimiter,
   startAttemptLimiter,
+  globalStartLimiter,
 } from "../middlewares/rateLimitTests.js";
 import {
   saveAnswerSchema,
@@ -32,7 +33,8 @@ router.get("/assigned", listAssignedTests as RequestHandler);
 router.get("/:testId/info", getTestInfoForStudent as RequestHandler);
 router.post(
   "/:testId/start",
-  startAttemptLimiter,
+  globalStartLimiter, // admission control for the whole herd
+  startAttemptLimiter, // then per-user anti-spam
   validate(startAttemptSchema),
   startAttempt as RequestHandler
 );

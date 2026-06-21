@@ -2,6 +2,9 @@ import type { Request, Response } from "express";
 import { Question } from "../models/Question.js";
 import { QuestionFolder } from "../models/QuestionFolder.js";
 import { QuestionVersion } from "../models/QuestionVersion.js";
+import { Test } from "../models/Test.js";
+import { TestAttempt } from "../models/TestAttempt.js";
+import { TestResponse } from "../models/TestResponse.js";
 import { validatePayload, validateCaseStudyMarksCap } from "../services/question.service.js";
 import { dedupeQuestionBatch } from "../services/dedup.service.js";
 import { generateQuestionIdNumber } from "../services/questionId.service.js";
@@ -385,6 +388,44 @@ export const deleteQuestion = async (
       res.status(400).json({ message: "Question id is required" });
       return;
     }
+
+    // 🔒 Referential integrity: don't silently orphan a question that a live
+    // test or an in-progress attempt depends on. Pass force=true to override.
+    const force = req.body?.force === true || req.query?.force === "true";
+    if (!force) {
+      const usedInTests = await Test.countDocuments({
+        deletedAt: null,
+        status: { $in: ["published", "ready"] },
+        "sections.questions.questionId": id,
+      });
+      const inLiveAttempts = await TestResponse.countDocuments({
+        questionId: id,
+        deletedAt: null,
+      }).then(async (cnt) =>
+        cnt === 0
+          ? 0
+          : TestResponse.countDocuments({
+              questionId: id,
+              deletedAt: null,
+              attemptId: {
+                $in: (
+                  await TestAttempt.find({ status: "in_progress", deletedAt: null })
+                    .select("_id")
+                    .lean()
+                ).map((a) => a._id),
+              },
+            })
+      );
+      if (usedInTests > 0 || inLiveAttempts > 0) {
+        res.status(409).json({
+          message: `Cannot delete: this question is used in ${usedInTests} live test(s)${inLiveAttempts ? ` and ${inLiveAttempts} in-progress attempt(s)` : ""}. Remove it from those tests first, or pass force=true.`,
+          usedInTests,
+          inLiveAttempts,
+        });
+        return;
+      }
+    }
+
     const result = await softDeleteQuestion(id, {
       tenantId: (req.account as any)?.tenantId || "default",
       actorId: req.account?._id as any,
@@ -980,11 +1021,18 @@ export const listTags = async (req: Request, res: Response): Promise<void> => {
     const filter: any = { isActive: true };
     if (tenantId) filter.tenantId = tenantId;
 
+    // Cap the result so a tenant with thousands of unique tags can't return an
+    // unbounded payload. The top tags by usage are what the UI needs anyway.
+    const TAGS_CAP = Math.min(
+      1000,
+      Math.max(1, parseInt((req.query.limit as string) || "500", 10))
+    );
     const tags = await Question.aggregate([
       { $match: filter },
       { $unwind: "$tags" },
       { $group: { _id: "$tags", count: { $sum: 1 } } },
       { $sort: { count: -1 } },
+      { $limit: TAGS_CAP },
       { $project: { name: "$_id", count: 1, _id: 0 } },
     ]);
 

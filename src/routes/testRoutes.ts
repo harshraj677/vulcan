@@ -45,6 +45,11 @@ import {
   liveAttemptStream,
   generateReportCardPDF,
 } from "../controllers/testController.js";
+import {
+  issueTestLicenses,
+  listTestLicenses,
+  revokeTestLicense,
+} from "../controllers/testLicenseController.js";
 import { protect } from "../middlewares/authMiddleware.js";
 import { requireAdmin } from "../middlewares/adminMiddleware.js";
 import { validate } from "../middlewares/validate.js";
@@ -106,6 +111,11 @@ router.get("/:testId/retake-stats", getRetakeStats as RequestHandler);
 
 // Aggregate analytics for the admin results dashboard.
 router.get("/:testId/analytics", getTestAnalytics as RequestHandler);
+
+// --- Per-test licensing (issue seats to students for this test) ---
+router.get("/:testId/licenses", listTestLicenses as RequestHandler);
+router.post("/:testId/licenses", issueTestLicenses as RequestHandler);
+router.delete("/:testId/licenses/:licenseId", revokeTestLicense as RequestHandler);
 
 // Read-only conflict preview. Admin UI calls this when the pod set or
 // time window changes so it can warn before submit.

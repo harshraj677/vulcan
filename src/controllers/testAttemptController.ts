@@ -17,6 +17,15 @@ import { emitTestEvent } from "../services/testLiveStream.service.js";
 import { finaliseAttempt } from "../services/autoSubmit.service.js";
 import { classifyHeartbeat } from "../services/proctoringValidator.service.js";
 import { activeSubscriptionForTier, highestActiveLevel } from "../services/subscriptionAccess.service.js";
+import { activeLicenseFor } from "../services/testLicenseAccess.service.js";
+import { TestLicense } from "../models/TestLicense.js";
+import { User } from "../models/User.js";
+import { isPodSuspended } from "../utils/access.js";
+
+// Shared 403 body for a suspended pod — students keep their data but lose
+// access until the pod is reactivated.
+const POD_SUSPENDED_MESSAGE =
+  "Access to this test is paused because your institution's pod has been suspended. Please contact your administrator.";
 
 // All routes here are student-facing. `req.user._id` is the authenticated
 // student. Admin grading lives in testController.ts.
@@ -96,9 +105,13 @@ export const listAssignedTests = async (req: Request, res: Response): Promise<vo
     // Pod membership lives on the Pod side via invitedUsers[].userId
     // (User model has no `pods` array), so derive it here rather than
     // trusting a non-existent field on req.user.
+    // Suspended pods (isActive === false) are excluded so a non-paying /
+    // departed customer's members immediately lose access to pod-assigned
+    // tests. Older pods predate the field, so treat missing as active.
     const memberPods = await Pod.find({
       "invitedUsers.userId": userId,
       isDeleted: false,
+      isActive: { $ne: false },
     }).select("_id").lean();
     const userPodIds = memberPods.map((p) => p._id);
     const assignments = await TestAssignment.find({
@@ -197,6 +210,56 @@ export const listAssignedTests = async (req: Request, res: Response): Promise<vo
       }
     }
 
+    // Append tests this user holds an active per-test license for (admin-issued
+    // seats), so licensed tests show up in "My Tests" alongside assigned ones.
+    const me = await User.findById(userId).select("email").lean();
+    const myEmail = (me as any)?.email?.toLowerCase();
+    const myLicenses = await TestLicense.find({
+      status: "active",
+      $or: [{ userId }, ...(myEmail ? [{ email: myEmail }] : [])],
+      $and: [
+        { $or: [{ validFrom: null }, { validFrom: { $lte: now } }] },
+        { $or: [{ validUntil: null }, { validUntil: { $gte: now } }] },
+      ],
+    }).select("testId").lean();
+    if (myLicenses.length) {
+      const listed = new Set(tests.map((t: any) => t.id));
+      const licTestIds = myLicenses.map((l) => l.testId);
+      const licTests = await Test.find({
+        _id: { $in: licTestIds },
+        status: "published",
+        deletedAt: null,
+      })
+        .select("title description durationSeconds totalQuestions totalMarks mode proctoringConfig maxAttemptsPerStudent resultVisibility sections instructions publicAttempts")
+        .lean();
+      const licAttempts = await TestAttempt.find({ userId, testId: { $in: licTestIds } })
+        .select("testId status scoreSummary").lean();
+      const licAttemptMap = new Map<string, any[]>();
+      licAttempts.forEach((a) => {
+        const k = String(a.testId);
+        if (!licAttemptMap.has(k)) licAttemptMap.set(k, []);
+        licAttemptMap.get(k)!.push(a);
+      });
+      const FAR = new Date("2999-12-31T23:59:59.000Z");
+      for (const t of licTests) {
+        if (listed.has(String(t._id))) continue;
+        const myAttempts = (licAttemptMap.get(String(t._id)) || []).map((x: any) => ({
+          attemptId: String(x._id),
+          status: clientStatus(x.status),
+          score: x.scoreSummary?.totalAwarded,
+        }));
+        tests.push({
+          ...toClientTestInfo(t, { maxAttemptsOverride: (t as any).publicAttempts ?? 0 }),
+          inviteId: `lic:${String(t._id)}`,
+          availableFrom: new Date(0),
+          availableUntil: FAR,
+          notes: "Licensed to you",
+          accessVia: "license",
+          myAttempts,
+        } as any);
+      }
+    }
+
     res.status(200).json({ tests });
   } catch (error: any) {
     res.status(500).json({ message: error.message || "Failed to list assigned tests" });
@@ -245,13 +308,26 @@ export const getTestInfoForStudent = async (req: Request, res: Response): Promis
           const c = a.maxAttemptsOverride ?? testDefault;
           return effectiveCap === 0 ? c === 0 : c === effectiveCap;
         }) || activeForUser[0];
-        effectiveAssignment = { ...winning, maxAttemptsOverride: effectiveCap };
+        // Mirror startAttempt: a suspended pod means this assignment grants no
+        // access, so don't surface it as available on the pre-test page.
+        if (!(await isPodSuspended(winning?.podId))) {
+          effectiveAssignment = { ...winning, maxAttemptsOverride: effectiveCap };
+        }
       }
-      // No assignment but a subscription covers this public test → show
-      // it as unlimited attempts (the subscription policy).
-      if (!effectiveAssignment && test.visibility === "public" && (test.subscriptionTier ?? 0) >= 1) {
-        const sub = await activeSubscriptionForTier(userId, test.subscriptionTier);
-        if (sub) effectiveAssignment = { maxAttemptsOverride: 0 };
+      // No assignment — surface the other entitlement paths so the pre-test
+      // page mirrors what startAttempt will allow.
+      if (!effectiveAssignment) {
+        if (test.accessType === "public" || (test.visibility === "public" && test.isFree)) {
+          effectiveAssignment = { maxAttemptsOverride: test.publicAttempts ?? 0 };
+        } else if (await activeLicenseFor(userId, String(testId))) {
+          effectiveAssignment = { maxAttemptsOverride: test.publicAttempts ?? 0 };
+        } else if (
+          (test.accessType === "subscription" || test.visibility === "public") &&
+          (test.subscriptionTier ?? 0) >= 1 &&
+          (await activeSubscriptionForTier(userId, test.subscriptionTier))
+        ) {
+          effectiveAssignment = { maxAttemptsOverride: 0 };
+        }
       }
     }
     res.status(200).json({ test: toClientTestInfo(test, effectiveAssignment) });
@@ -291,28 +367,42 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
           $or: [{ targetUserIds: userId }, { targetUserIds: { $size: 0 } }],
         }).sort({ availableFrom: -1 });
 
-    // Two ways in: an active assignment (pod/purchase) OR an active
-    // subscription whose level covers this public test's tier. The
-    // subscription path is checked LIVE here — never pre-minted — so a
-    // lapse or downgrade blocks the next start immediately.
-    let accessVia: "assignment" | "subscription" = "assignment";
+    // Access resolution — checked LIVE so a revoked seat / lapsed plan / closed
+    // pod blocks the next start immediately. Four ways in:
+    //  1. pod TestAssignment (institutional)
+    //  2. an active per-test license (admin-issued seat)
+    //  3. an active subscription covering the test's tier
+    //  4. the test is public (open to all signed-in users)
+    let accessVia: "assignment" | "subscription" | "license" | "public" = "assignment";
     let subscription: any = null;
+    let license: any = null;
 
     if (assignment && assignment.isActive) {
       if (assignment.availableFrom > now || assignment.availableUntil < now) {
         res.status(403).json({ message: "Test not available right now" });
         return;
       }
-    } else {
-      assignment = null;
-      if (test.visibility === "public" && (test.subscriptionTier ?? 0) >= 1) {
-        subscription = await activeSubscriptionForTier(userId, test.subscriptionTier);
-      }
-      if (!subscription) {
-        res.status(404).json({ message: "No active assignment for this test" });
+      // Suspended pod → hold access (can't be bypassed by going straight to start).
+      if (await isPodSuspended(assignment.podId)) {
+        res.status(403).json({ message: POD_SUSPENDED_MESSAGE });
         return;
       }
-      accessVia = "subscription";
+    } else {
+      assignment = null;
+      if (test.accessType === "public" || (test.visibility === "public" && test.isFree)) {
+        accessVia = "public";
+      } else if ((license = await activeLicenseFor(userId, String(testId)))) {
+        accessVia = "license";
+      } else if (
+        (test.accessType === "subscription" || test.visibility === "public") &&
+        (test.subscriptionTier ?? 0) >= 1 &&
+        (subscription = await activeSubscriptionForTier(userId, test.subscriptionTier))
+      ) {
+        accessVia = "subscription";
+      } else {
+        res.status(404).json({ message: "You don't have access to this test." });
+        return;
+      }
     }
 
     // Resume existing in-progress attempt if there is one.
@@ -362,7 +452,19 @@ export const startAttempt = async (req: Request, res: Response): Promise<void> =
         res.status(403).json({ message: `Max attempts reached (${priorCount}/${cap}). Ask your teacher to re-assign with a higher attempt cap.` });
         return;
       }
+    } else if (accessVia === "license" || accessVia === "public") {
+      // License: per-license maxAttempts override, else the test's public cap,
+      // else the test default. Public: the test's publicAttempts cap. 0 = unlimited.
+      const cap =
+        accessVia === "license"
+          ? (license?.maxAttempts ?? test.publicAttempts ?? test.maxAttemptsPerStudent ?? 1)
+          : (test.publicAttempts ?? test.maxAttemptsPerStudent ?? 1);
+      if (cap > 0 && priorCount >= cap) {
+        res.status(403).json({ message: `Max attempts reached (${priorCount}/${cap}).` });
+        return;
+      }
     }
+    // subscription access stays unlimited while the plan is active.
 
     // Build deterministic question order. Seed = `${userId}:${testId}:${attemptNumber}`.
     const attemptNumber = priorCount + 1;
@@ -525,6 +627,24 @@ export const getAttemptQuestions = async (req: Request, res: Response): Promise<
       res.status(403).json({ message: "Not your attempt" });
       return;
     }
+    // NOTE: no pod-suspension block here. Suspension stops NEW access
+    // (listAssignedTests + startAttempt), but a student who legitimately
+    // started before the pod was suspended is given grace to finish their
+    // in-progress attempt rather than losing in-flight work.
+
+    // Safety net: if the timer has expired but the attempt is still
+    // in_progress (e.g. the auto-submit worker is down or behind), finalise
+    // it lazily here so it can never be orphaned in_progress forever.
+    if (
+      attempt.status === "in_progress" &&
+      new Date() > new Date(attempt.expiresAt)
+    ) {
+      await finaliseAttempt({ attemptId: String(attempt._id), reason: "auto" }).catch(
+        (e) => console.error("[lazy-finalise] questions path:", e?.message || e)
+      );
+      const refreshed = await TestAttempt.findById(attemptId);
+      if (refreshed) Object.assign(attempt, refreshed.toObject());
+    }
 
     // Read from the immutable snapshot, not the live Test doc. This is
     // the resume-stability and anti-cheat guarantee: a teacher editing
@@ -632,6 +752,9 @@ export const saveAnswer = async (req: Request, res: Response): Promise<void> => 
       res.status(403).json({ message: "Not your attempt" });
       return;
     }
+    // No pod-suspension block: an already-in-progress attempt gets grace to
+    // finish (suspension stops new starts + the assigned list, not in-flight
+    // work). See getAttemptQuestions for the rationale.
     if (attempt.status !== "in_progress") {
       res.status(409).json({ message: "Attempt already submitted" });
       return;
@@ -660,21 +783,38 @@ export const saveAnswer = async (req: Request, res: Response): Promise<void> => 
       }
     }
 
-    const r = await TestResponse.findOneAndUpdate(
-      { attemptId, questionId },
-      {
-        $set: {
-          answer,
-          isFlagged: !!flaggedField,
-          savedAt: new Date(),
-          testId: attempt.testId,
-          userId: attempt.userId,
-          sectionId,
-          questionType: (q as any).type,
-        },
+    const update = {
+      $set: {
+        answer,
+        isFlagged: !!flaggedField,
+        savedAt: new Date(),
+        testId: attempt.testId,
+        userId: attempt.userId,
+        sectionId,
+        questionType: (q as any).type,
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+    };
+    // Two rapid first-saves of the same question can both miss the doc and
+    // race to insert against the unique (attemptId, questionId) index. The
+    // loser gets E11000 — retry once, which now finds the row and updates it.
+    let r;
+    try {
+      r = await TestResponse.findOneAndUpdate({ attemptId, questionId }, update, {
+        upsert: true,
+        new: true,
+        setDefaultsOnInsert: true,
+      });
+    } catch (e: any) {
+      if (e?.code === 11000) {
+        r = await TestResponse.findOneAndUpdate({ attemptId, questionId }, update, {
+          upsert: true,
+          new: true,
+          setDefaultsOnInsert: true,
+        });
+      } else {
+        throw e;
+      }
+    }
 
     // Live-monitor signal — admins watching this test see autosaves
     // in real time. Fire-and-forget; never block the save path on it.
@@ -842,10 +982,22 @@ export const getAttemptResults = async (req: Request, res: Response): Promise<vo
       res.status(403).json({ message: "Not your attempt" });
       return;
     }
-    const test = await Test.findById(attempt.testId).lean();
+    // Prefer the live test, but fall back to the attempt's immutable snapshot
+    // if the test was deleted after submission — the student's results must
+    // still render (the data lives in the attempt). Snapshot sections use
+    // `sectionId`; remap to `_id` so the rest of this handler is unchanged.
+    let test: any = await Test.findById(attempt.testId).lean();
     if (!test) {
-      res.status(404).json({ message: "Test not found" });
-      return;
+      const snap = (attempt as any).testSnapshot;
+      if (!snap) {
+        res.status(404).json({ message: "Test not found" });
+        return;
+      }
+      test = {
+        title: snap.title,
+        resultVisibility: snap.resultVisibility,
+        sections: (snap.sections || []).map((s: any) => ({ _id: s.sectionId, title: s.title })),
+      };
     }
     const visibility = test.resultVisibility || "immediate";
     const now = new Date();

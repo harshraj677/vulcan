@@ -72,6 +72,10 @@ const testAssignmentSchema = new Schema<ITestAssignment>(
 // Window-based queries on the student-side "available now" feed.
 testAssignmentSchema.index({ podId: 1, isActive: 1, availableFrom: 1, availableUntil: 1 });
 testAssignmentSchema.index({ targetUserIds: 1, isActive: 1, availableUntil: 1 });
+// Hot path: startAttempt / getTestInfoForStudent resolve the live assignment
+// for a test by (testId, isActive, window). Without this the lookup leans on
+// the testId-only index and post-filters in memory under exam-start load.
+testAssignmentSchema.index({ testId: 1, isActive: 1, availableUntil: 1, availableFrom: 1 });
 
 // Admin "assignments for this test" list — sorted by availableFrom desc
 // (the natural "most recent window first" order on the assign page).

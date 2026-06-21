@@ -81,7 +81,38 @@ export async function finaliseAttempt(opts: {
       //    the live Test doc — so mid-window edits don't shift scoring.
       const snapshot = claimed.testSnapshot;
       if (!snapshot) {
-        throw new Error("attempt has no testSnapshot — cannot grade");
+        // A snapshot should always exist (set at start). If it's somehow
+        // missing we must NOT throw — that rolls back the status transition
+        // and the worker would retry this attempt forever. Finalise it with a
+        // zero score and flag it so an admin can review/regrade by hand.
+        claimed.scoreSummary = {
+          totalAwarded: 0,
+          maxScore: 0,
+          percentage: 0,
+          sectionScores: [],
+          correctCount: 0,
+          partialCount: 0,
+          wrongCount: 0,
+          skippedCount: 0,
+        };
+        claimed.suspiciousFlags = [
+          ...(claimed.suspiciousFlags || []),
+          "missing_snapshot_zero_graded",
+        ];
+        await claimed.save({ session });
+        outcome = {
+          attemptId: String(claimed._id),
+          status: claimed.status,
+          score: 0,
+          maxScore: 0,
+          percentage: 0,
+          hasPendingGrading: false,
+          alreadySubmitted: false,
+        };
+        console.error(
+          `[finaliseAttempt] attempt ${claimed._id} had no testSnapshot — finalised with 0 and flagged for review`
+        );
+        return;
       }
 
       const responses = await TestResponse.find({ attemptId: claimed._id }, null, { session });
