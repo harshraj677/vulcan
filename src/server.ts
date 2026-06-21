@@ -69,7 +69,18 @@ const PORT = process.env.PORT || 5000;
 // ✅ CORS Configuration
 const FRONTEND_URL: string = process.env.FRONTEND_URL!; // Assumes it MUST be set
 
-const allowedOrigins: string[] = [FRONTEND_URL, "http://localhost:3000", "http://localhost:3001", "https://admin.vulcanprep.com"];
+// Allowed origins = the student app (FRONTEND_URL), the admin app (ADMIN_URL),
+// any extra comma-separated CORS_EXTRA_ORIGINS (e.g. *.vercel.app preview URLs),
+// plus localhost for dev. Env-driven so production hosts (Vercel/Railway) work
+// without a code change.
+const allowedOrigins: string[] = [
+  FRONTEND_URL,
+  process.env.ADMIN_URL,
+  ...(process.env.CORS_EXTRA_ORIGINS?.split(",").map((s) => s.trim()).filter(Boolean) || []),
+  "http://localhost:3000",
+  "http://localhost:3001",
+  "https://admin.vulcanprep.com",
+].filter(Boolean) as string[];
 
 app.use(
   cors({
