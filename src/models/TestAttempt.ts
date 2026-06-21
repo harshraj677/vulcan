@@ -99,7 +99,7 @@ export interface ITestAttempt extends Document {
   // How the student was allowed in. "assignment" = pod/purchase
   // TestAssignment (assignmentId set). "subscription" = active plan
   // covers the test's tier (subscriptionId set, no assignment/pod).
-  accessVia: "assignment" | "subscription";
+  accessVia: "assignment" | "subscription" | "license" | "public";
   assignmentId?: Types.ObjectId | null;
   subscriptionId?: Types.ObjectId | null;
   userId: Types.ObjectId;
@@ -189,7 +189,7 @@ const testAttemptSchema = new Schema<ITestAttempt>(
     testId: { type: Schema.Types.ObjectId, ref: "Test", required: true, index: true },
     accessVia: {
       type: String,
-      enum: ["assignment", "subscription"],
+      enum: ["assignment", "subscription", "license", "public"],
       default: "assignment",
       index: true,
     },

@@ -22,6 +22,11 @@ import {
   getAttemptQuestions,
   getAttemptResults,
 } from "../controllers/testAttemptController.js";
+import {
+  issueTestLicenses,
+  listTestLicenses,
+  revokeTestLicense,
+} from "../controllers/testLicenseController.js";
 import { writablePodIdsFor, isPodSuspended } from "../utils/access.js";
 import {
   makeAdmin,
@@ -350,5 +355,78 @@ describe("results survive test deletion", () => {
     );
     expect(r.state.statusCode).toBe(200);
     expect(r.state.body.results.testTitle).toBe(test.title);
+  });
+});
+
+describe("quiz licensing", () => {
+  async function makeAccessTest(accessType: string, extra: any = {}) {
+    const adminId = await makeAdmin();
+    const pod = await makePod({ createdBy: adminId });
+    const q = await makeQuestion({
+      type: "MCQ", defaultMark: 1, createdBy: adminId,
+      payload: { options: [{ text: "a", isCorrect: true }, { text: "b", isCorrect: false }] },
+    });
+    const test = await makeTest({
+      podId: pod._id as any, createdBy: adminId, status: "published",
+      sections: [{ questions: [{ questionId: q._id as any, marks: 1 }] }],
+    });
+    (test as any).accessType = accessType;
+    Object.assign(test, extra);
+    await test.save();
+    return { adminId, test };
+  }
+  const superReq = (adminId: any, params: any, body: any = {}) =>
+    mockReq({ params, body, account: { _id: adminId, isSuperAdmin: true } });
+
+  it("public test: any signed-in user (not in the pod) can start", async () => {
+    const { test } = await makeAccessTest("public");
+    const user = await makeUser();
+    const s = mockRes();
+    await startAttempt(
+      mockReq({ params: { testId: String(test._id) }, account: { _id: user._id } }),
+      s.res
+    );
+    expect(s.state.statusCode).toBe(201);
+  });
+
+  it("license: an issued student can start; revoking blocks them; an un-issued user can't", async () => {
+    const { adminId, test } = await makeAccessTest("license");
+    const user = await makeUser();
+    const other = await makeUser();
+
+    const iss = mockRes();
+    await issueTestLicenses(superReq(adminId, { testId: String(test._id) }, { emails: [user.email] }), iss.res);
+    expect(iss.state.body.issued).toBe(1);
+
+    // Un-issued user is denied.
+    const sOther = mockRes();
+    await startAttempt(mockReq({ params: { testId: String(test._id) }, account: { _id: other._id } }), sOther.res);
+    expect(sOther.state.statusCode).toBe(404);
+
+    // Issued user can start.
+    const s1 = mockRes();
+    await startAttempt(mockReq({ params: { testId: String(test._id) }, account: { _id: user._id } }), s1.res);
+    expect(s1.state.statusCode).toBe(201);
+
+    // Revoke → issued user is blocked on the next start.
+    const list = mockRes();
+    await listTestLicenses(superReq(adminId, { testId: String(test._id) }), list.res);
+    const licId = list.state.body.licenses[0].id;
+    const rev = mockRes();
+    await revokeTestLicense(superReq(adminId, { testId: String(test._id), licenseId: licId }), rev.res);
+    expect(rev.state.statusCode).toBe(200);
+    const s2 = mockRes();
+    await startAttempt(mockReq({ params: { testId: String(test._id) }, account: { _id: user._id } }), s2.res);
+    expect(s2.state.statusCode).toBe(404);
+  });
+
+  it("seat cap: licenseSeats=1 issues one and skips the rest", async () => {
+    const { adminId, test } = await makeAccessTest("license", { licenseSeats: 1 });
+    const a = await makeUser();
+    const b = await makeUser();
+    const iss = mockRes();
+    await issueTestLicenses(superReq(adminId, { testId: String(test._id) }, { emails: [a.email, b.email] }), iss.res);
+    expect(iss.state.body.issued).toBe(1);
+    expect(iss.state.body.skipped.length).toBe(1);
   });
 });
