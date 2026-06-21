@@ -63,26 +63,16 @@ const connectDB = async () => {
   };
 
   await connect();
+};
 
-  // 🛠 Graceful Shutdown Handling
-  const handleExit = async (signal: NodeJS.Signals | string) => {
-    console.log(`⚠️ ${signal} received. Closing MongoDB connection...`);
-    try {
-      await mongoose.connection.close();
-      console.log("✅ MongoDB connection closed.");
-      process.exit(0);
-    } catch (error) {
-      const err: any = error;
-      console.error(
-        "❌ Error during MongoDB disconnection:",
-        err?.message || err
-      );
-      process.exit(1);
-    }
-  };
-
-  process.on("SIGINT", handleExit);
-  process.on("SIGTERM", handleExit);
+// Shutdown is centralized in server.ts (single signal handler owns the
+// HTTP server, Mongo, and Redis teardown order). Registering another
+// SIGTERM/SIGINT listener here would race the one in server.ts — both
+// fire on the same signal, and whichever calls process.exit() first wins,
+// potentially killing the process mid-drain of the other.
+export const disconnectDB = async (): Promise<void> => {
+  if (mongoose.connection.readyState === 0) return; // already closed
+  await mongoose.connection.close();
 };
 
 export default connectDB;

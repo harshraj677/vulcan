@@ -135,7 +135,7 @@ router.get("/user", protect, getUserByToken);
 const checkGoogleAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
     console.warn("⚠️ Google OAuth is not configured. Missing client ID or secret.");
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
     return res.redirect(`${frontendUrl}/login?error=GoogleAuthNotConfigured`);
   }
   next();

@@ -7,6 +7,8 @@ import express, {
   type NextFunction,
 } from "express";
 import cors from "cors";
+import helmet from "helmet";
+import compression from "compression";
 import morgan from "morgan";
 import http from "http";
 import path from "path";
@@ -14,7 +16,8 @@ import { randomUUID } from "crypto";
 import cookieParser from "cookie-parser";
 import session from "express-session";
 import passport from "./config/passport.js";
-import connectDB from "./config/db.js";
+import connectDB, { disconnectDB } from "./config/db.js";
+import { redisConnection } from "./lib/queues.js";
 import authRoutes from "./routes/authRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import podRoutes from "./routes/podRoutes.js";
@@ -42,10 +45,18 @@ import { startAutoSubmitWorker } from "./workers/autoSubmit.worker.js";
 const requiredEnvVars = [
   "MONGO_URI",
   "JWT_SECRET",
+  "JWT_REFRESH_SECRET", // signed on every login/refresh (authController, passport) — missing it fails at request time, not boot, without this check
   "PORT",
   "FRONTEND_URL",
   "SESSION_SECRET",
 ];
+// ADMIN_URL isn't read by anything that crashes without it, but in
+// production it's one of the three sources (with FRONTEND_URL and
+// CORS_EXTRA_ORIGINS) that populate the CORS allow-list. Forgetting it
+// means the admin panel's origin is silently rejected at request time.
+if (process.env.NODE_ENV === "production") {
+  requiredEnvVars.push("ADMIN_URL");
+}
 for (const key of requiredEnvVars) {
   if (!process.env[key]) {
     console.error(`❌ Missing environment variable: ${key}`);
@@ -65,6 +76,25 @@ if (process.env.NODE_ENV === "production" && process.env.DEV_MODE === "true") {
 const app: Application = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;
+
+// Render (and most PaaS hosts) terminate TLS at a reverse proxy in front
+// of the app. Without this, express-rate-limit's IP detection and the
+// "secure" cookie flag both see the proxy's IP/protocol instead of the
+// real client's, breaking rate limiting and silently dropping cookies.
+app.set("trust proxy", 1);
+
+// crossOriginResourcePolicy defaults to "same-origin", which would make
+// browsers block the admin/student frontends (separate origins on Vercel)
+// from loading files served from /uploads below. contentSecurityPolicy is
+// off because this is a JSON API + static-file host, not a page renderer —
+// a default CSP has no benefit here and only risks breaking asset URLs.
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
+app.use(compression());
 
 // ✅ CORS Configuration
 const FRONTEND_URL: string = process.env.FRONTEND_URL!; // Assumes it MUST be set
@@ -262,10 +292,37 @@ const startServer = async () => {
       console.log(`🚀 Server running on port ${PORT}`);
     });
 
+    // Single owner of shutdown order: stop accepting new HTTP connections,
+    // then close Mongo and Redis, then exit. A force-exit timer guards
+    // against a stuck keep-alive connection hanging the process past
+    // Render's SIGTERM grace period (it sends SIGKILL after ~30s either way,
+    // but exiting clean ourselves avoids an abrupt kill mid-write).
+    let shuttingDown = false;
     const gracefulShutdown = (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       console.log(`⚠️ ${signal} received. Closing server...`);
-      server.close(() => {
-        console.log("📉 Database connection closed.");
+
+      const forceExit = setTimeout(() => {
+        console.error("❌ Graceful shutdown timed out — forcing exit.");
+        process.exit(1);
+      }, 10_000);
+      forceExit.unref();
+
+      server.close(async () => {
+        console.log("📉 HTTP server closed.");
+        try {
+          await disconnectDB();
+          console.log("📉 MongoDB connection closed.");
+        } catch (err: any) {
+          console.error("❌ Error closing MongoDB connection:", err?.message || err);
+        }
+        try {
+          await redisConnection?.quit();
+        } catch {
+          // Redis may already be down — nothing to clean up.
+        }
+        clearTimeout(forceExit);
         process.exit(0);
       });
     };

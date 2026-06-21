@@ -1,0 +1,156 @@
+# Render Blueprint — vulcan-jignasa-server-v2
+# https://render.com/docs/blueprint-spec
+#
+# Single web service. The AI-generation BullMQ consumer (startAIWorker) and
+# the auto-submit sweep (startAutoSubmitWorker) both run in-process inside
+# server.ts — see DEPLOY.md / the chat history for why this isn't split into
+# a separate Background Worker yet. That means: run exactly ONE instance.
+# Do not turn on autoscaling without first moving sessions off MemoryStore
+# and gating the auto-submit sweep behind leader election.
+#
+# Deploy: Render Dashboard → New → Blueprint → point at this repo.
+# Vars marked `sync: false` are prompted for once in the dashboard during
+# the Blueprint creation flow and stored as secrets — they are NOT in this
+# file and NOT committed anywhere.
+
+services:
+  - type: web
+    name: vulcan-jignasa-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    region: oregon
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    branch: main
+    envVars:
+      # --- Core ---
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "5001"
+      - key: DEV_MODE
+        value: "false" # NEVER true in production — server.ts refuses to boot if it is
+      - key: MONGOOSE_DEBUG
+        value: "false"
+
+      # --- Database / cache ---
+      - key: MONGO_URI
+        sync: false
+      - key: MONGO_POOL_SIZE
+        value: "50"
+      - key: REDIS_URL
+        sync: false # optional — only the AI-generation queue needs it; app degrades gracefully without it
+
+      # --- URLs (CORS allow-list + links in emails) ---
+      - key: FRONTEND_URL
+        sync: false # the student app's Vercel URL
+      - key: ADMIN_URL
+        sync: false # the admin panel's Vercel URL — required in production (server.ts enforces this at boot)
+      - key: BACKEND_URL
+        sync: false # this service's own public Render URL, e.g. https://vulcan-jignasa-api.onrender.com
+      - key: CORS_EXTRA_ORIGINS
+        sync: false # optional comma-separated extra origins (e.g. Vercel preview deploy URLs)
+
+      # --- Auth / JWT ---
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: JWT_EXPIRE
+        value: 24h
+      - key: SESSION_SECRET
+        generateValue: true
+
+      # --- Platform super admin (auto-provisioned at startup) ---
+      - key: SUPER_ADMIN_EMAIL
+        sync: false
+      - key: SUPER_ADMIN_PASSWORD
+        sync: false
+
+      # --- Google OAuth (optional) ---
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_CALLBACK_URL
+        sync: false # e.g. https://vulcan-jignasa-api.onrender.com/api/auth/google/callback
+      - key: GOOGLE_API_KEY
+        sync: false
+
+      # --- AI (Gemini) — question generation / grading ---
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_EXTRACT_MODEL
+        value: gemini-1.5-flash
+      - key: AI_INLINE_FALLBACK_ENABLED
+        value: "false"
+      - key: AI_INLINE_FALLBACK_MAX_CONCURRENT
+        value: "2"
+
+      # --- Payments (Razorpay) ---
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+
+      # --- Storage (S3) — declared but currently unused: uploadMiddleware.ts's
+      # S3 upload path is commented out in the code. Set these only once that
+      # code path is re-enabled.
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+
+      # --- Email (SendGrid is the active path; SMTP/Zoho vars are read but unused by current code) ---
+      - key: FROM_EMAIL
+        value: no-reply@vulcanprep.com
+      - key: EMAIL_DEBUG_MODE
+        value: "false" # true logs emails to console/file instead of sending — never true in production
+      - key: SENDGRID_API_KEY
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: ZOHO_CLIENT_ID
+        sync: false
+      - key: ZOHO_CLIENT_SECRET
+        sync: false
+      - key: ZOHO_REFRESH_TOKEN
+        sync: false
+      - key: ZOHO_ORG_ID
+        sync: false
+
+      # --- Auto-submit sweep tuning ---
+      - key: AUTO_SUBMIT_INTERVAL_MS
+        value: "30000"
+      - key: AUTO_SUBMIT_GRACE_SECONDS
+        value: "10"
+
+      # --- Rate limiting ---
+      - key: START_GLOBAL_LIMIT
+        value: "120"
+
+      # --- Retention / TTL (days) ---
+      - key: RECYCLE_RETENTION_QUESTION_DAYS
+        value: "30"
+      - key: RECYCLE_RETENTION_FOLDER_DAYS
+        value: "30"
+      - key: RECYCLE_RETENTION_BANK_DAYS
+        value: "0"
+      - key: AUDIT_LOG_TTL_DAYS
+        value: "90"
+      - key: TEST_AUDIT_TTL_DAYS
+        value: "90"
