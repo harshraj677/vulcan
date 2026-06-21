@@ -208,6 +208,8 @@ export const createTest = async (req: Request, res: Response): Promise<void> => 
       thumbnail,
       summary,
       tags,
+      accessType,
+      licenseSeats,
     } = req.body;
 
     const isPublic = visibility === "public";
@@ -267,6 +269,9 @@ export const createTest = async (req: Request, res: Response): Promise<void> => 
       thumbnail: thumbnail ?? null,
       summary: summary ?? null,
       tags: Array.isArray(tags) ? tags : [],
+      // Quiz licensing — default "pod" keeps existing institutional behaviour.
+      accessType: accessType || (isPublic ? "public" : "pod"),
+      licenseSeats: licenseSeats ?? 0,
       createdBy: (req as any).account?._id,
     });
 
@@ -368,6 +373,8 @@ export const updateTest = async (req: Request, res: Response): Promise<void> => 
       // Public catalog fields (super-admin only, guarded above).
       "visibility", "price", "isFree", "validityDays", "publicAttempts",
       "subscriptionTier", "thumbnail", "summary", "tags",
+      // Quiz licensing.
+      "accessType", "licenseSeats",
     ];
     const $set: any = { updatedBy: (req as any).account?._id };
     for (const f of fields) {
